@@ -188,6 +188,52 @@ check('ios/ altında sertifika/anahtar/profil dosyası yok', bad.length === 0, b
   }
 }
 
+// ---- Publisher first-party ID kapalı ve SDK başlatılmadan hemen önce (eklentide) mi? ----
+{
+  const CALL = 'MobileAds.shared.requestConfiguration.setPublisherFirstPartyIDEnabled(false)';
+  const strip = (t) => t.replace(/\/\/.*$/gm, '');
+  const ad = strip(read(P('ios/App/App/AppDelegate.swift')) ?? '');
+  check('AppDelegate: çağrı YOK (taşındı)', !/setPublisherFirstPartyIDEnabled/.test(ad));
+  check('AppDelegate: SDK’yı başlatmıyor', !/MobileAds\.shared\.start|GADMobileAds/.test(ad));
+  const swiftApp = ['App.swift', 'SceneDelegate.swift', 'CapacitorView.swift'].map((f) => read(P('ios/App/App', f)) ?? '').join('\n');
+  check('Diğer uygulama dosyaları SDK’yı başlatmıyor', !/MobileAds\.shared\.start/.test(swiftApp));
+
+  const plugRaw = read(P('node_modules/@capacitor-community/admob/ios/Sources/AdMobPlugin/AdMobPlugin.swift'));
+  check('Eklenti kaynağı okunabilir (npm ci yapılmış)', !!plugRaw);
+  if (plugRaw) {
+    const plug = strip(plugRaw);
+    check('Eklenti: GoogleMobileAds içe aktarıyor (doğrudan bağımlı)', /^import GoogleMobileAds$/m.test(plug));
+    const nCall = plug.split(CALL).length - 1, nStart = (plug.match(/MobileAds\.shared\.start/g) ?? []).length;
+    check('Eklenti: çağrı tam 1 kez', nCall === 1, `${nCall}`);
+    check('Eklenti: MobileAds.start tam 1 kez', nStart === 1, `${nStart}`);
+    check('Çağrı, MobileAds.shared.start satırının HEMEN öncesinde (arada kod yok)', new RegExp(CALL.replace(/[().]/g, '\\$&') + '\\s*\\n\\s*MobileAds\\.shared\\.start').test(plug));
+    const initBlock = plug.match(/@objc func initialize[\s\S]*?\n    \}/)?.[0] ?? '';
+    check('Çağrı ve start aynı fonksiyonda: initialize()', initBlock.includes(CALL) && /MobileAds\.shared\.start/.test(initBlock));
+    check('Çağrı "true" ile etkinleştirilmiyor', !/setPublisherFirstPartyIDEnabled\(\s*true\s*\)/.test(plug));
+    check('Eklenti: load()/otomatik başlatma yok', !/override public func load\(\)[\s\S]{0,400}MobileAds\.shared\.start/.test(plug));
+  }
+  // Yama kalıcı mı? (node_modules git'te yok; npm ci sonrası yeniden uygulanmalı)
+  const pj = JSON.parse(read(P('package.json')) ?? '{}');
+  check('package.json postinstall → scripts/patch-admob.mjs', /patch-admob\.mjs/.test(pj.scripts?.postinstall ?? ''));
+  check('scripts/patch-admob.mjs mevcut', fs.existsSync(P('scripts/patch-admob.mjs')));
+  // JS tarafında initialize en fazla bir kez (başlatma tek seferlik)
+  const am0 = read(P('src/monetization/AdManager.ts')) ?? '';
+  const inits = [];
+  (function w(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) w(f); else if (/\.(ts|tsx)$/.test(e.name) && !/\.test\./.test(e.name) && /AdMob\.initialize\(/.test(fs.readFileSync(f, 'utf8'))) inits.push(path.relative(root, f)); } })(P('src'));
+  check('JS: AdMob.initialize yalnız AdManager içinde', inits.length === 1 && inits[0].endsWith('AdManager.ts'), inits.join(','));
+  check('JS: start() tek seferlik (starting önbelleği)', /if \(this\.starting\) return this\.starting;/.test(am0));
+
+  // npa=1 korunuyor ve iOS'ta kişiselleştirme kapalı
+  const priv = read(P('src/config/privacy.ts')) ?? '';
+  check('IOS_ATT_ENABLED = false', /IOS_ATT_ENABLED\s*=\s*false/.test(priv));
+  check('personalizedAdsSupported: iOS\'ta ATT\'ye bağlı', /platform\s*!==\s*'ios'\s*\|\|\s*IOS_ATT_ENABLED/.test(priv));
+  const am = read(P('src/monetization/AdManager.ts')) ?? '';
+  check('AdManager npa hesabı personalizedAdsSupported kullanıyor', /npa\s*=\s*!\(\s*personalized\s*&&\s*personalizedAdsSupported\(/.test(am));
+  check('AdManager: reklam isteklerinde npa geçiriliyor (>=3 yer)', (am.match(/npa:\s*this\.npa/g) ?? []).length >= 3);
+  const app = read(P('src/App.tsx')) ?? '';
+  check('App: kişiselleştirme desteklenmeyen platformda otomatik "hayır"', /personalizedAdsSupported/.test(app) && /personalizedAdsConsent:\s*false/.test(app));
+}
+
 // ---- Rapor ----
 let fail = 0;
 for (const r of results) { if (!r.ok) fail++; console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? '  — ' + r.detail : ''}`); }

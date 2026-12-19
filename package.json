@@ -4,6 +4,7 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/patch-admob.mjs",
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
@@ -15,7 +16,10 @@
     "cap:sync:release": "npm run build:release && cap sync",
     "clean": "rm -rf dist dev-dist",
     "verify:ios": "node scripts/verify-ios.mjs",
-    "cap:sync:ios": "cap sync ios"
+    "verify:android": "node scripts/verify-android.mjs",
+    "cap:sync:android": "cap sync android",
+    "cap:sync:ios": "cap sync ios",
+    "verify:skad": "node scripts/check-skadnetwork.mjs"
   },
   "dependencies": {
     "@capacitor-community/admob": "^9.1.0",

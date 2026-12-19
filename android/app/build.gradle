@@ -1,0 +1,86 @@
+apply plugin: 'com.android.application'
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+// --- ORBIT POP: ortamdan/gradle property'den okunan değerler (HİÇBİR sır repoda tutulmaz) ---
+// Öncelik: -P<ad> gradle property  >  ortam değişkeni  >  varsayılan.
+def orbitProp = { String name, String fallback ->
+    def v = project.findProperty(name) ?: System.getenv(name)
+    return (v != null && v.toString().trim()) ? v.toString().trim() : fallback
+}
+// Sürüm: CI'da ORBIT_VERSION_CODE (ör. run numarası) ve ORBIT_VERSION_NAME verilir.
+def orbitVersionCode = orbitProp('ORBIT_VERSION_CODE', '1').toInteger()
+def orbitVersionName = orbitProp('ORBIT_VERSION_NAME', '2.0.0')
+// AdMob UYGULAMA kimliği: varsayılan Google TEST kimliği. Gerçek kimlik yalnızca release CI'da ORBIT_ADMOB_APP_ID ile gelir.
+def orbitAdmobAppId = orbitProp('ORBIT_ADMOB_APP_ID', 'ca-app-pub-3940256099942544~3347511713')
+// İmzalama: dört değerin HEPSİ varsa imzalanır; yoksa release İMZASIZ derlenir (hata vermez).
+def orbitKeystoreFile = orbitProp('ORBIT_KEYSTORE_FILE', '')
+def orbitKeystorePassword = orbitProp('ORBIT_KEYSTORE_PASSWORD', '')
+def orbitKeyAlias = orbitProp('ORBIT_KEY_ALIAS', '')
+def orbitKeyPassword = orbitProp('ORBIT_KEY_PASSWORD', '')
+def orbitCanSign = orbitKeystoreFile && orbitKeystorePassword && orbitKeyAlias && orbitKeyPassword && file(orbitKeystoreFile).exists()
+
+android {
+    namespace = "com.orbitpop.studio"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.orbitpop.studio"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode orbitVersionCode
+        versionName orbitVersionName
+        manifestPlaceholders = [admobAppId: orbitAdmobAppId]
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        if (orbitCanSign) {
+            release {
+                storeFile file(orbitKeystoreFile)
+                storePassword orbitKeystorePassword
+                keyAlias orbitKeyAlias
+                keyPassword orbitKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (orbitCanSign) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

@@ -1,0 +1,160 @@
+# ORBIT POP — Android İMZALI AAB (Google Play)
+# YALNIZCA elle tetiklenir (workflow_dispatch) ve "android-production" ortamı onayı ister.
+# Gerekli GitHub Secrets için docs/ANDROID_RELEASE.md dosyasına bakın.
+# Hiçbir keystore, parola veya anahtar repoda YOKTUR; hepsi Secrets'tan gelir ve değerleri log'a yazılmaz.
+name: Android Release (signed AAB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'versionCode (boş = GitHub run numarası; Play için her yüklemede artmalı)'
+        type: string
+        default: ''
+      upload_to_play:
+        description: 'AAB Play Console a yüklensin mi? (false = yalnız imzalı AAB üret). PLAY_SERVICE_ACCOUNT_JSON yoksa atlanır.'
+        type: boolean
+        default: false
+      track:
+        description: 'Play kanalı (upload_to_play=true ise)'
+        type: choice
+        options: [internal, alpha, beta, production]
+        default: internal
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: android-production     # GitHub'da zorunlu onaylayıcı tanımlayın
+    timeout-minutes: 60
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      ADMOB_ANDROID_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
+      VITE_ADMOB_ANDROID_INTERSTITIAL: ${{ secrets.VITE_ADMOB_ANDROID_INTERSTITIAL }}
+      VITE_ADMOB_ANDROID_REWARDED: ${{ secrets.VITE_ADMOB_ANDROID_REWARDED }}
+      # verify-release.mjs release derlemesinde iki platformun da reklam birimi kimliğini ister; iOS kimlikleri de gerekir.
+      VITE_ADMOB_IOS_INTERSTITIAL: ${{ secrets.VITE_ADMOB_IOS_INTERSTITIAL }}
+      VITE_ADMOB_IOS_REWARDED: ${{ secrets.VITE_ADMOB_IOS_REWARDED }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      INPUT_VERSION_CODE: ${{ inputs.version_code }}
+    steps:
+      - name: Gerekli gizli değerler tanımlı mı? (değerler yazdırılmaz)
+        run: |
+          missing=0
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD \
+                   ADMOB_ANDROID_APP_ID VITE_ADMOB_ANDROID_INTERSTITIAL VITE_ADMOB_ANDROID_REWARDED \
+                   VITE_ADMOB_IOS_INTERSTITIAL VITE_ADMOB_IOS_REWARDED; do
+            if [ -z "${!v}" ]; then echo "::error::Eksik secret: $v"; missing=1; fi
+          done
+          exit $missing
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Temiz kurulum
+        run: npm ci
+
+      - name: Lint (tsc)
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Release web derlemesi (gerçek reklam birimi kimlikleri; test kalıntısı denetlenir)
+        run: npm run build:release
+
+      - name: Capacitor sync (android)
+        run: npx cap sync android
+
+      - name: Android yapılandırma denetimi (release modu)
+        env:
+          ORBIT_ADMOB_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
+        run: node scripts/verify-android.mjs --release
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Keystore'u geçici dizine çöz
+        run: |
+          set -e
+          umask 077
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          test -s "$RUNNER_TEMP/upload.jks"
+          echo "ORBIT_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+
+      - name: Gradle bundleRelease (İMZALI)
+        working-directory: android
+        env:
+          ORBIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ORBIT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ORBIT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ORBIT_ADMOB_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
+        run: |
+          set -e
+          VC="${INPUT_VERSION_CODE:-${{ github.run_number }}}"
+          case "$VC" in ''|*[!0-9]*) echo "::error::versionCode sayı olmalı"; exit 1 ;; esac
+          ./gradlew --no-daemon bundleRelease -PORBIT_VERSION_CODE="$VC"
+
+      - name: AAB imzasını ve birleşik manifesti doğrula
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -e
+          AAB=$(ls android/app/build/outputs/bundle/release/*.aab)
+          jarsigner -verify "$AAB" | head -n 3
+          # İmzalayan sertifika upload keystore'undakiyle aynı olmalı (debug değil)
+          jarsigner -verify -verbose -certs "$AAB" | grep -qi 'Android Debug' && { echo "::error::AAB debug sertifikasıyla imzalanmış"; exit 1; } || true
+          M=$(find android/app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*' -path '*elease*' | head -n1)
+          if [ -n "$M" ]; then
+            ! grep -q 'ca-app-pub-3940256099942544' "$M" || { echo "::error::Birleşik manifestte Google TEST uygulama kimliği var"; exit 1; }
+            grep -q 'com.google.android.gms.ads.APPLICATION_ID' "$M"
+          else
+            echo "::warning::Birleşik release manifesti bulunamadı; manifest denetimi atlandı"
+          fi
+          mkdir -p out
+          cp "$AAB" out/OrbitPop-release.aab
+          cp android/app/build/outputs/mapping/release/mapping.txt out/ 2>/dev/null || echo "mapping.txt yok"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbitpop-android-signed-aab
+          path: out/
+          retention-days: 30
+
+      - name: Play servis hesabı tanımlı mı?
+        id: play
+        run: |
+          if [ -n "$PLAY_SERVICE_ACCOUNT_JSON" ]; then echo "available=true" >> "$GITHUB_OUTPUT"; else echo "available=false" >> "$GITHUB_OUTPUT"; echo "::notice::PLAY_SERVICE_ACCOUNT_JSON yok; Play yüklemesi atlandı, imzalı AAB artifact olarak bırakıldı."; fi
+
+      - name: Play Console'a yükle (draft)
+        if: ${{ inputs.upload_to_play && steps.play.outputs.available == 'true' }}
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.orbitpop.studio
+          releaseFiles: out/OrbitPop-release.aab
+          track: ${{ inputs.track }}
+          status: draft
+
+      - name: Geçici anahtar dosyalarını sil
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"

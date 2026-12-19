@@ -28,6 +28,9 @@ jobs:
           ls /Applications | grep -i '^Xcode' || true
           XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1)
           [ -n "$XC" ] || { echo "Xcode 26 bulunamadı"; exit 1; }
+          # GoogleMobileAds 13.4+ en az Xcode 26.2 ister (Google rel-notes); runner-images: Xcode_26.0.1 ... Xcode_26.6
+          VER=$(basename "$XC" .app | sed 's/^Xcode_//')
+          [ "$(printf '%s\n26.2\n' "$VER" | sort -V | head -n1)" = "26.2" ] || { echo "::error::Xcode $VER < 26.2 (GoogleMobileAds 13.13 için yetersiz)"; exit 1; }
           sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version

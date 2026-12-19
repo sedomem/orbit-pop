@@ -58,5 +58,8 @@ Güvenlik: Parolaları/anahtarları **sohbete, e-postaya veya repoya yazmayın**
 8. Gizlilik politikası URL'si + ORBIT POP destek e-postası (bkz. `docs/PRIVACY_INVENTORY.md` §4).
 9. Secrets'ı yukarıdaki gibi girin → önce `upload_to_testflight=false` ile çalıştırıp IPA'yı artifact olarak doğrulayın → sonra `true`.
 
+Not (Xcode sürümü): GoogleMobileAds 13.4+ en az **Xcode 26.2** ister. `macos-26` imajında Xcode_26.0.1 … Xcode_26.6 kurulu (runner-images, Aralık 2026); workflow en yüksek 26.x'i seçer ve 26.2'nin altındaysa durur.
+
 ## Yapılmadı / doğrulanmadı (Linux'ta mümkün değil)
+Ek: `MobileAds.shared.requestConfiguration.setPublisherFirstPartyIDEnabled(false)` yaması ve eklentinin `GADMaxAdContentRating`/`kGADAdSizeSmartBannerPortrait` kullanımı yalnız Google belgeleriyle doğrulandı; SDK arayüz dosyasıyla (swiftinterface) derleme düzeyinde doğrulanmadı, ilk CI derlemesi gerçek sınav olacak.
 Gerçek Xcode derlemesi, arşiv, imzalama, IPA, simülatör/cihaz testi, Dynamic Island ve farklı iPhone ekran denemeleri, arka plan/ön plan davranışı, gerçek reklam gösterimi. Bunlar workflow çalıştıktan sonra TestFlight'ta cihazda test edilmelidir.

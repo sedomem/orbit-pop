@@ -29,7 +29,20 @@ Not: Manifest, App Store Connect'teki "App Privacy" formunun yerine geçmez. For
 ## 2. "İzleme (tracking)" beyanı — açık risk
 - Apple'a göre izleme: uygulamanın verisini **başka şirketlerin** uygulama/site verileriyle hedefli reklam veya ölçüm için birleştirmek, ya da veri simsarına vermek. Apple ayrıca, uygulamanın kendisi öyle kullanmasa bile **bu amaçla veri birleştiren bir üçüncü taraf SDK** eklemenin izleme sayıldığını yazıyor.
 - Google'ın sayfaları AdMob SDK'sının verileri başka geliştiricilerin verileriyle birleştirip birleştirmediğini **söylemiyor**. Bu yüzden "Takip: HAYIR" sonucu **Google tarafından teyit edilmiş değildir**; bizim kararımızdır: ATT istenmez, kişiselleştirilmemiş reklam (`npa=1`) istenir, IDFA erişimi izinsiz sıfırdır.
-- **Yapılacak (kullanıcı):** (a) AdMob konsolunda *Privacy & messaging* ayarlarına ve Google'ın AdMob veri-işleme belgelerine bakın; (b) ilk CI çalışmasının artifact'indeki `privacy-manifests/` klasörüne bakın: arşive gömülü bütün `PrivacyInfo.xcprivacy` dosyaları (Google SDK'sınınki dahil) orada toplanır; bu, SDK'nın **gerçek** beyanını Mac'siz okumanın yoludur (Xcode'un birleşik raporu değildir); (c) tereddütte "izleme: EVET" işaretleyin — bu durumda ATT açılmalıdır (`IOS_ATT_ENABLED=true`, `NSUserTrackingUsageDescription`, `NSPrivacyTracking=true`, Google izleme alan adları). Yanlış "hayır" beyanı inceleme reddi sebebidir.
+- **Yapılacak (kullanıcı):** (a) AdMob konsolunda *Privacy & messaging* ayarlarına ve Google'ın AdMob veri-işleme belgelerine bakın; (b) ilk CI çalışmasının artifact'indeki `privacy-manifests/` klasörüne bakın: arşive gömülü bütün `PrivacyInfo.xcprivacy` dosyaları (Google SDK'sınınki dahil) orada toplanır; bu, SDK'nın **beyan ettiği** veri türlerini görmenin yoludur. **Manifest, ATT gerekliliğinin kanıtı değildir:** veri türlerini gösterir, verinin Apple tanımına göre *izleme amacıyla* kullanılıp kullanılmadığını tek başına kanıtlamaz (ve çürütmez); (c) tereddütte "izleme: EVET" işaretleyin — bu durumda ATT açılmalıdır (`IOS_ATT_ENABLED=true`, `NSUserTrackingUsageDescription`, `NSPrivacyTracking=true`, Google izleme alan adları). Yanlış "hayır" beyanı inceleme reddi sebebidir.
+
+## 2b. AÇIK KONTROL MADDESİ OC-1 — App Store Connect beyanı bu madde kapanana kadar KESİNLEŞTİRİLMEZ
+**Durum: AÇIK.** ATT bu madde yüzünden varsayımla **açılmaz**, "izleme: hayır" da varsayımla **onaylanmaz**.
+
+**Sorulacak soru (Google'a):** *"Google Mobile Ads SDK 13.13.0, iOS'ta ATT izni **istenmeden**, `npa=1` (kişiselleştirilmemiş reklam) ile ve Publisher first-party ID **kapalıyken**: (1) Device ID, Advertising Data, Product Interaction, Coarse Location, Crash ve Performance verilerinin her biri için hangileri kullanıcıyla ilişkilendirilir? (2) Bu veriler, Apple'ın 'tracking' tanımına göre (uygulama verisini başka şirketlerin uygulama/site verileriyle hedefli reklam veya ölçüm için birleştirme ya da veri simsarıyla paylaşma) izleme amacıyla kullanılır mı? (3) Cevabınızı 13.13.0 için resmî bir belgeyle teyit eder misiniz?"*
+
+**Kanal:** AdMob konsolu → Yardım → destek formu / AdMob Yardım Merkezi'nde "SDK privacy / App Store privacy labels" belgeleri. Yanıtı (tarih + bağlantı/e-posta ID'si) bu belgeye ekleyin.
+
+**Kapanış ölçütü (hepsi):**
+1. Google'dan 13.13.0 için yazılı/resmî yanıt veya belge; §1'deki her "DOĞRULANAMADI" hücresi bu yanıta göre doldurulur.
+2. CI artifact'indeki `privacy-manifests/` dosyaları yanıtla çelişmiyor (manifest tek başına kanıt değildir; yalnız tutarlılık kontrolüdür).
+3. İzleme "evet" çıkarsa: ATT açılır (`IOS_ATT_ENABLED=true`, `NSUserTrackingUsageDescription`, `NSPrivacyTracking=true`, izleme alan adları, politika güncellemesi); "hayır" çıkarsa mevcut yapılandırma kalır.
+4. Sonuç commit'te `docs/PRIVACY_INVENTORY.md` içine işlenir; yalnız ondan sonra App Store Connect "App Privacy" formu doldurulur.
 
 ## 3. ATT kapalıyken SDK/eklenti davranışı — çelişki kontrolü
 | Konu | Bulgu | Çelişki var mı |
@@ -38,17 +51,19 @@ Not: Manifest, App Store Connect'teki "App Privacy" formunun yerine geçmez. For
 | `NSUserTrackingUsageDescription` | Yok (doğrulandı) | Hayır |
 | Kişiselleştirilmemiş reklam | Eklenti her istekte `npa=1` ekini ekliyor (`GADRequestWithOption`); `AdManager` iOS'ta `npa=true` veriyor | Hayır |
 | IDFA | ATT yoksa Apple'a göre tanımlayıcı sıfırdır; SDK `AdSupport` ile bağlanır (Google'ın Package.swift'inde) — standarttır | Hayır |
-| **Publisher first-party ID** (SDK ≥10.14.0, **varsayılan AÇIK**) | Google: "uygulamalarınızdan toplanan verilerle daha alakalı ve **kişiselleştirilmiş** reklam" sağlar. Google, bunun uygulamalar arası paylaşılıp paylaşılmadığını ve `npa=1` ile nasıl etkileştiğini **yazmıyor** | **Evet, niyetle çelişebilir**: iOS'ta "yalnız kişiselleştirilmemiş reklam" diyoruz ama bu kimlik açık. Kapatmak için `setPublisherFirstPartyIDEnabled(false)` gerekir; eklenti bunu JS'e **açmıyor** → küçük bir native Swift eklemesi gerekir, Linux'ta derlenip denenemez. **Karar sizde** (bkz. rapor) |
+| **Android: Publisher first-party ID** | **KAPATILMADI, DOĞRULANMADI:** Google'ın Android belgesinde `MobileAds.putPublisherFirstPartyIdEnabled(false)` karşılığı var (varsayılan açık). `@capacitor-community/admob` 9.1.0 Android (Next-Gen SDK 1.7.0) bu çağrıyı yapmıyor (Android ajanı grep ile doğruladı). Derlenemediği için import yolu ve `MobileAds.initialize` öncesi/sonrası zamanlaması doğrulanamadı | **AÇIK MADDE (OC-2):** iOS'taki gibi bir yama gerekir; Android gizlilik/veri güvenliği beyanı bu kapanmadan gönderilmez. Android'de `npa=1` korunuyor |
+| **Publisher first-party ID** (SDK ≥10.14.0, Google'da varsayılan AÇIK) | **KAPATILDI (v1):** `AdMobPlugin.initialize()` içinde, `MobileAds.shared.start` satırının hemen öncesinde `MobileAds.shared.requestConfiguration.setPublisherFirstPartyIDEnabled(false)` (çağrıyı Google'ın gösterdiği biçimde yazdık). Eklenti `GoogleMobileAds`'e doğrudan bağımlı olduğundan modül içe aktarma sorunu yok. `initialize` yalnız `AdManager.start()` içinden ve o tek seferlik (`starting` önbelleği) çağrılır; yani çağrı SDK başlatılmadan önce, bir kez çalışır. Google, çağrının başlatmaya göre zamanlamasını yazmıyor; sıra bizim tasarımımızdır. **Kalıcılık:** eklenti `node_modules` içinde olduğundan çağrı `scripts/patch-admob.mjs` ile (`postinstall`) her `npm ci`'de yeniden eklenir; bağlam/sürüm uyuşmazsa kurulum **hata verir**. `scripts/verify-ios.mjs` çağrının varlığını, tek olduğunu, `start`'tan hemen önce geldiğini ve `true` olmadığını denetler | Çelişki yok. **Derlenmedi** (Swift Linux'ta derlenemez); ilk CI'da doğrulanacak |
 | Eklentinin manifesti | Kendi `PrivacyInfo.xcprivacy` dosyası var: `SystemBootTime` / `35F9.1` | Çelişki yok; uygulama manifesti boş `AccessedAPITypes` listeler, Xcode birleştirir |
 | `webview-native-ui/engine` | Swift kaynağında ağ/IDFA/ATT yok; ikili xcframework içi **denetlenemedi**; kendi privacy manifesti **yok** | **DOĞRULANAMADI** (ikili) |
 
 Sonuç: ATT gerektiren bir takip davranışı **koda bakarak bulunamadı**; ancak SDK'nın kapalı ikilisi okunamadığı için bu **kesin kanıt değildir**.
 
 ## 4. SKAdNetwork (50 kayıt)
-Google'ın güncel listesi (developers.google.com/admob/ios/3p-skadnetworks, sayfa "Last updated: January 30, 2026" diyor; aynı sayfada başka tarihler de var, çelişkili) **50 kimlik** veriyor. `Info.plist` ile birebir karşılaştırma: **50/50 aynı, eksik 0, fazla 0, sıra aynı.** Google sayfası listenin hangi SDK sürümü için olduğunu **belirtmiyor**; "13.13.0 için geçerli" diye **teyit edemedim**. Yükleme öncesi listeyi bir kez daha karşılaştırın.
+Google'ın güncel listesi (developers.google.com/admob/ios/3p-skadnetworks, sayfa "Last updated: January 30, 2026" diyor; aynı sayfada başka tarihler de var, çelişkili) **50 kimlik** veriyor. `Info.plist` ile birebir karşılaştırma: **50/50 aynı, eksik 0, fazla 0, sıra aynı.** Google sayfası listenin hangi SDK sürümü için olduğunu **belirtmiyor**; "13.13.0 için geçerli" diye **teyit edemedim**. Gönderim öncesi kapı: `npm run verify:skad` (`scripts/check-skadnetwork.mjs`) Google'ın canlı sayfasından kimlikleri çıkarıp karşılaştırır; imzalı workflow bunu imzalamadan önce otomatik çalıştırır. Sayfa alınamazsa veya biçim değişirse çıkış kodu 2 verir ve kapı **geçilmez** (elle karşılaştırın).
 
 ## 5. App Privacy anketi için sizden beklenen
-1. §2'deki izleme kararını teyit edin (AdMob konsolu / Privacy Report).
+0. **OC-1 (§2b) kapanmadan form doldurulmaz.**
+1. §2'deki izleme kararını OC-1 ile teyit edin.
 2. §1'deki "DOĞRULANAMADI" satırlarını artifact'teki `privacy-manifests/` dosyalarıyla karşılaştırın; farklıysa hem formu hem `PrivacyInfo.xcprivacy` dosyasını güncelleyin.
 3. Herkese açık gizlilik politikası URL'si ve ORBIT POP destek e-postası (yer tutucular `docs/PRIVACY_POLICY.md` içinde boş).
 4. Yaş derecelendirmesi: şiddet/kumar/olgun içerik yok; reklam içeren oyun.

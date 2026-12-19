@@ -1,0 +1,89 @@
+# ORBIT POP — Android İMZASIZ/DEBUG derleme doğrulaması
+# Amaç: kodun ve Android projesinin derlendiğini kanıtlamak. Keystore/şifre/gerçek AdMob kimliği GEREKMEZ.
+# UYARI: Buradaki AAB İMZASIZDIR (Play Console'a yüklenemez) ve Google TEST uygulama kimliğini taşır.
+# İmzalı AAB için: android-release.yml
+name: Android Build (unsigned)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['src/**', 'android/**', 'package*.json', 'capacitor.config.ts', 'scripts/**', '.github/workflows/android-build.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Temiz kurulum
+        run: npm ci
+
+      - name: Lint (tsc)
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Native web derlemesi (native-test)
+        run: npm run build:native-test
+
+      - name: Capacitor sync (android)
+        run: npx cap sync android
+
+      - name: Android yapılandırma denetimi (+ negatif testler)
+        run: |
+          node scripts/verify-android.mjs
+          node scripts/verify-android.mjs --self-test
+
+      # Capacitor 9 / AGP 9 JDK 21 ile derlenir (eklenti derleme seviyesi VERSION_21).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Android SDK lisanslarını kabul eder; eksik platform/build-tools'u Gradle indirir.
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Gradle derle (assembleDebug + bundleRelease, İMZASIZ)
+        working-directory: android
+        env:
+          ORBIT_VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew --no-daemon assembleDebug bundleRelease
+
+      - name: Birleşik manifesti denetle (izinler, AdMob kimliği)
+        run: |
+          M=$(find android/app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*' -path '*elease*' | head -n1)
+          if [ -z "$M" ]; then echo "::warning::Birleşik release manifesti bulunamadı; atlandı"; exit 0; fi
+          echo "Manifest: $M"
+          grep -o 'android:name="[^"]*permission[^"]*"' "$M" | sort -u
+          grep -A1 'com.google.android.gms.ads.APPLICATION_ID' "$M"
+          grep -q 'android:value="ca-app-pub-3940256099942544~3347511713"' "$M"
+          ! grep -q 'android.permission.CAMERA\|RECORD_AUDIO\|ACCESS_FINE_LOCATION\|READ_CONTACTS' "$M"
+
+      - name: Çıktıları topla
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/*.apk out/ || true
+          cp android/app/build/outputs/bundle/release/*.aab out/ || true
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbitpop-android-unsigned
+          path: out/
+          retention-days: 14
