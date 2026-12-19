@@ -54,6 +54,16 @@ export function runChecks(root, { release = false, env = process.env } = {}) {
   check('variables.gradle mevcut', !!vars);
   if (!gradle || !manifest || !vars) return results;
 
+  // ---- Gizlilik: Publisher first-party ID kapalı (eklenti yaması, scripts/patch-admob.mjs) ----
+  const adMobJava = read(P('node_modules/@capacitor-community/admob/android/src/main/java/com/getcapacitor/community/admob/AdMob.java')) ?? '';
+  const fpCalls = adMobJava.match(/MobileAds\.putPublisherFirstPartyIdEnabled\(([^)]*)\)/g) ?? [];
+  check('AdMob.java: first-party ID çağrısı tam 1 kez var', fpCalls.length === 1, `${fpCalls.length} çağrı`);
+  check('AdMob.java: first-party ID yalnızca false ile çağrılıyor', fpCalls.length === 1 && /\(\s*false\s*\)/.test(fpCalls[0]));
+  const initIdx = adMobJava.indexOf('MobileAds.initialize(');
+  const fpIdx = adMobJava.indexOf('putPublisherFirstPartyIdEnabled');
+  const resolveIdx = adMobJava.indexOf('call.resolve();', initIdx);
+  check('AdMob.java: çağrı initialize geri çağrısında, JS çözümlemesinden (call.resolve) önce', initIdx > 0 && fpIdx > initIdx && resolveIdx > fpIdx);
+
   const appId = /applicationId\s+["']([^"']+)["']/.exec(gradle)?.[1];
   const ns = /namespace\s*=\s*["']([^"']+)["']/.exec(gradle)?.[1];
   check('applicationId = com.orbitpop.studio', appId === 'com.orbitpop.studio', appId);
@@ -172,6 +182,7 @@ function selfTest() {
     'android/.gitignore', 'android/variables.gradle', 'android/capacitor.settings.gradle',
     'android/app/build.gradle', 'android/app/src/main/AndroidManifest.xml',
     'android/app/src/main/java/com/orbitpop/studio/MainActivity.java',
+    'node_modules/@capacitor-community/admob/android/src/main/java/com/getcapacitor/community/admob/AdMob.java',
   ];
   const mk = () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-android-'));
@@ -195,6 +206,8 @@ function selfTest() {
     ['minSdk > targetSdk', (d) => edit(d, 'android/variables.gradle', (s) => s.replace(/minSdkVersion = \d+/, 'minSdkVersion = 40'))],
     ['İmza parolası koda gömüldü', (d) => edit(d, G, (s) => s.replace('storePassword orbitKeystorePassword', "storePassword 'hunter2'"))],
     ['versionCode sabit', (d) => edit(d, G, (s) => s.replace('versionCode orbitVersionCode', 'versionCode 7'))],
+    ['first-party ID çağrısı silindi', (d) => edit(d, 'node_modules/@capacitor-community/admob/android/src/main/java/com/getcapacitor/community/admob/AdMob.java', (s) => s.replace('MobileAds.putPublisherFirstPartyIdEnabled(false)', 'true'))],
+    ['first-party ID true yapıldı', (d) => edit(d, 'node_modules/@capacitor-community/admob/android/src/main/java/com/getcapacitor/community/admob/AdMob.java', (s) => s.replace('putPublisherFirstPartyIdEnabled(false)', 'putPublisherFirstPartyIdEnabled(true)'))],
     ['keystore repoda', (d) => fs.writeFileSync(path.join(d, 'android/app/upload.jks'), 'x')],
     ['debuggable=true', (d) => edit(d, M, (s) => s.replace('<application', '<application android:debuggable="true"'))],
     ['backButton dinleyicisi yok', (d) => edit(d, 'src/platform/nativeBridge.ts', (s) => s.replace(/addListener\(\s*'backButton'/, "addListener('somethingElse'"))],
