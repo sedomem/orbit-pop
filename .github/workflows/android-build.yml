@@ -56,6 +56,9 @@ jobs:
 
       # Android SDK lisanslarını kabul eder; eksik platform/build-tools'u Gradle indirir.
       - uses: android-actions/setup-android@v3
+        with:
+          # Varsayılan 'tools' paketi cmdline-tools 16'da yok ve adımı düşürüyor; platform/build-tools'u Gradle indirir.
+          packages: ''
 
       - uses: gradle/actions/setup-gradle@v4
 
