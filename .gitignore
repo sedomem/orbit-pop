@@ -1,0 +1,38 @@
+node_modules/
+build/
+dist/
+dev-dist/
+coverage/
+.aistudio/
+.DS_Store
+*.log
+
+# Ortam ve gizli dosyalar
+.env*
+!.env.example
+
+# İmzalama ve sertifikalar — ASLA commit edilmez
+*.jks
+*.keystore
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+*.provisionprofile
+keystore.properties
+google-services.json
+GoogleService-Info.plist
+fastlane/report.xml
+
+# Native derleme çıktıları
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+ios/App/Pods/
+ios/App/build/
+ios/DerivedData/
+*.xcarchive
+*.ipa
+*.aab
+*.apk

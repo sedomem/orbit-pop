@@ -1,0 +1,108 @@
+# ORBIT POP — iOS İMZASIZ derleme doğrulaması
+# Amaç: kodun ve iOS projesinin Xcode 26 ile derlendiğini kanıtlamak. Sertifika/profil/gizli anahtar GEREKMEZ.
+# UYARI: Bu çıktı İMZASIZDIR: TestFlight/App Store Connect'e YÜKLENEMEZ, cihaza kurulamaz. Yalnızca "derleniyor mu" kanıtıdır.
+# Test AdMob kimlikleri kullanılır (native-test modu); gerçek reklam kimliği yoktur.
+name: iOS Build (unsigned)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['src/**', 'ios/**', 'package*.json', 'capacitor.config.ts', 'scripts/**', '.github/workflows/ios-build-unsigned.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode 26 seç
+        run: |
+          ls /Applications | grep -i '^Xcode' || true
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1)
+          [ -n "$XC" ] || { echo "Xcode 26 bulunamadı"; exit 1; }
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Temiz kurulum
+        run: npm ci
+
+      - name: Lint (tsc)
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Native web derlemesi (native-test)
+        run: npm run build:native-test
+
+      - name: Capacitor sync
+        run: npx cap sync ios
+
+      - name: iOS yapılandırma denetimi
+        run: node scripts/verify-ios.mjs
+
+      - name: Swift paketlerini çöz ve Package.resolved sabitlemesini doğrula (SPM — CocoaPods kullanılmaz)
+        run: |
+          set -e
+          RESOLVED=ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          git ls-files --error-unmatch "$RESOLVED" >/dev/null 2>&1 || { echo "::error::Package.resolved repoda kayıtlı değil (commit edilmeli)"; exit 1; }
+          cp "$RESOLVED" "$RUNNER_TEMP/Package.resolved.committed"
+          xcodebuild -resolvePackageDependencies \
+            -project ios/App/App.xcodeproj -scheme App \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm"
+          mkdir -p out
+          cp "$RESOLVED" out/Package.resolved.from-ci
+          node scripts/compare-package-resolved.mjs "$RUNNER_TEMP/Package.resolved.committed" "$RESOLVED"
+
+      - name: Derle ve arşivle (İMZASIZ — yüklenemez; yalnızca derleme kanıtı)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/OrbitPop.xcarchive" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | tail -n 60
+
+      - name: İmzasız .app'i zip'le ve Info.plist/Privacy Manifest'i doğrula
+        run: |
+          APP="$RUNNER_TEMP/OrbitPop.xcarchive/Products/Applications/App.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :GADApplicationIdentifier' "$APP/Info.plist"
+          test -f "$APP/PrivacyInfo.xcprivacy"
+          plutil -lint "$APP/Info.plist" "$APP/PrivacyInfo.xcprivacy"
+          mkdir -p out
+          # Uygulamaya ve SDK'lara gömülü TÜM gizlilik manifestlerini topla (Mac'siz "privacy report" yerine)
+          mkdir -p out/privacy-manifests
+          find "$RUNNER_TEMP/OrbitPop.xcarchive" -name PrivacyInfo.xcprivacy | while read -r f; do
+            d="out/privacy-manifests/$(echo "${f#$RUNNER_TEMP/OrbitPop.xcarchive/}" | tr '/ ' '__')"
+            cp "$f" "$d"
+          done
+          ls -1 out/privacy-manifests
+          ditto -c -k --keepParent "$APP" out/OrbitPop-unsigned-app.zip
+          cp "$RUNNER_TEMP/xcodebuild.log" out/xcodebuild.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbitpop-ios-unsigned
+          path: out/
+          retention-days: 14

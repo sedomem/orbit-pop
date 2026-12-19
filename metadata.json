@@ -1,0 +1,6 @@
+{
+  "name": "ORBIT POP",
+  "description": "Aim. Match. Explode. Repeat. A studio-grade cosmic arcade bubble-shooter puzzle game with 5 worlds, 100 levels, Challenge Mode, weekly global leaderboards, power-ups, and progression.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

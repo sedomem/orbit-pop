@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="40%" r="72%">
+      <stop offset="0%" stop-color="#14234A" />
+      <stop offset="58%" stop-color="#0A1228" />
+      <stop offset="100%" stop-color="#050814" />
+    </radialGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#A855F7" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <radialGradient id="cyanOrb" cx="34%" cy="28%" r="70%">
+      <stop offset="0%" stop-color="#ECFEFF" />
+      <stop offset="28%" stop-color="#67E8F9" />
+      <stop offset="68%" stop-color="#06B6D4" />
+      <stop offset="100%" stop-color="#0E3A53" />
+    </radialGradient>
+    <radialGradient id="rubyOrb" cx="34%" cy="28%" r="70%">
+      <stop offset="0%" stop-color="#FFE4E6" />
+      <stop offset="30%" stop-color="#FDA4AF" />
+      <stop offset="68%" stop-color="#F43F5E" />
+      <stop offset="100%" stop-color="#70102A" />
+    </radialGradient>
+    <radialGradient id="amberOrb" cx="34%" cy="28%" r="70%">
+      <stop offset="0%" stop-color="#FEF3C7" />
+      <stop offset="30%" stop-color="#FDE68A" />
+      <stop offset="68%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#6B2F08" />
+    </radialGradient>
+    <radialGradient id="emeraldOrb" cx="34%" cy="28%" r="70%">
+      <stop offset="0%" stop-color="#D1FAE5" />
+      <stop offset="30%" stop-color="#6EE7B7" />
+      <stop offset="68%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#053E2C" />
+    </radialGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.4" />
+      <stop offset="60%" stop-color="#A855F7" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#070B19" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)" />
+  <circle cx="256" cy="256" r="220" fill="url(#coreGlow)" />
+
+  <!-- Subtle starry dots -->
+  <circle cx="96" cy="112" r="3" fill="#E2E8F0" fill-opacity="0.65" />
+  <circle cx="418" cy="136" r="2.5" fill="#A5F3FC" fill-opacity="0.7" />
+  <circle cx="114" cy="402" r="2.5" fill="#E9D5FF" fill-opacity="0.65" />
+  <circle cx="398" cy="396" r="3.5" fill="#FDE68A" fill-opacity="0.7" />
+  <circle cx="192" cy="76" r="2" fill="#FFFFFF" fill-opacity="0.55" />
+  <circle cx="332" cy="436" r="2" fill="#FFFFFF" fill-opacity="0.55" />
+
+  <!-- Outer subtle orbit path -->
+  <ellipse cx="256" cy="256" rx="188" ry="188" fill="none" stroke="#38BDF8" stroke-opacity="0.18" stroke-width="2" stroke-dasharray="10 12" />
+
+  <!-- Back arc of tilted orbital ring -->
+  <ellipse
+    cx="256"
+    cy="256"
+    rx="194"
+    ry="74"
+    transform="rotate(-22 256 256)"
+    fill="none"
+    stroke="url(#ringGrad)"
+    stroke-width="14"
+    stroke-linecap="round"
+    stroke-opacity="0.88"
+  />
+
+  <!-- Bottom-left Emerald Orb -->
+  <circle cx="136" cy="322" r="44" fill="url(#emeraldOrb)" stroke="#050814" stroke-width="6" />
+  <ellipse cx="121" cy="304" rx="13" ry="7" transform="rotate(-32 121 304)" fill="#FFFFFF" fill-opacity="0.82" />
+
+  <!-- Top-right Ruby Orb -->
+  <circle cx="378" cy="176" r="48" fill="url(#rubyOrb)" stroke="#050814" stroke-width="6" />
+  <ellipse cx="362" cy="156" rx="14" ry="8" transform="rotate(-32 362 156)" fill="#FFFFFF" fill-opacity="0.84" />
+
+  <!-- Central Large Sapphire/Cyan Hero Orb -->
+  <circle cx="256" cy="256" r="98" fill="url(#cyanOrb)" stroke="#050814" stroke-width="8" />
+  <circle cx="256" cy="256" r="93" fill="none" stroke="#A5F3FC" stroke-opacity="0.45" stroke-width="3" />
+  <ellipse cx="222" cy="214" rx="30" ry="15" transform="rotate(-32 222 214)" fill="#FFFFFF" fill-opacity="0.88" />
+  <circle cx="204" cy="242" r="8" fill="#FFFFFF" fill-opacity="0.65" />
+
+  <!-- Small orbiting Amber Comet Orb in foreground -->
+  <circle cx="368" cy="336" r="34" fill="url(#amberOrb)" stroke="#050814" stroke-width="6" />
+  <ellipse cx="356" cy="322" rx="10" ry="5.5" transform="rotate(-32 356 322)" fill="#FFFFFF" fill-opacity="0.86" />
+</svg>
