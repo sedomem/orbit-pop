@@ -10,7 +10,7 @@ Mac gerekmez: derleme GitHub Actions `macos-26` koşucusunda yapılır (Xcode 26
 - **Dikkat:** Bu `Package.resolved` dosyası Linux'ta, `git ls-remote` ile alınan gerçek etiket/revizyonlardan elle yazıldı (Swift/Xcode yoktu). İlk CI'da Xcode başka bir pin üretirse karşılaştırma adımı hata verir ve artifact'te `Package.resolved.from-ci` bulunur; onu repodaki dosyanın yerine koyup commit'leyin.
 
 ## İmzasız ve imzalı çıktı farkı (önemli)
-`ios-build-unsigned.yml` **imzasız** arşiv üretir (`CODE_SIGNING_ALLOWED=NO`). Bu çıktı IPA'ya dönüştürülemez, **TestFlight/App Store Connect'e yüklenemez, cihaza kurulamaz**. Yalnızca "kod Xcode 26 ile derleniyor" kanıtıdır. TestFlight için `ios-testflight.yml` (Apple Distribution sertifikası + App Store profili ile **imzalı** arşiv → IPA) gerekir.
+`ios-build-unsigned.yml` **imzasız** arşiv üretir (`CODE_SIGNING_ALLOWED=NO`). Bu çıktı IPA'ya dönüştürülemez, **TestFlight/App Store Connect'e yüklenemez, cihaza kurulamaz**. Yalnızca "kod Xcode 26 ile derleniyor" kanıtıdır. TestFlight için `ios-testflight.yml` (App Store Connect API anahtarıyla **bulut yönetimli imzalama** ile **imzalı** arşiv → IPA) gerekir.
 
 ## GitHub'a ilk aktarım ve ilk derleme (siz yapacaksınız; ben push yapmıyorum)
 1. github.com'da **boş, özel (private)** bir depo oluşturun (README/.gitignore/lisans eklemeyin). Özel depoda macOS dakikaları ücretli çarpanla sayılır; güncel plan/dakika kotanızı GitHub Billing'den kontrol edin.
@@ -35,25 +35,24 @@ Mac gerekmez: derleme GitHub Actions `macos-26` koşucusunda yapılır (Xcode 26
 ## GitHub Secrets (Settings → Environments → `ios-production` → Secrets)
 | Ad | İçerik |
 |---|---|
-| `APPLE_TEAM_ID` | 10 karakterli Team ID |
-| `IOS_DIST_CERT_P12_BASE64` | Apple Distribution sertifikası `.p12` → `base64 -i dist.p12 \| pbcopy` |
-| `IOS_DIST_CERT_PASSWORD` | `.p12` dışa aktarırken verdiğiniz parola |
-| `IOS_PROVISIONING_PROFILE_BASE64` | `com.orbitpop.studio` için **App Store** dağıtım profili (`.mobileprovision`) base64 |
-| `ASC_KEY_ID`, `ASC_ISSUER_ID` | App Store Connect → Users and Access → Integrations → API key |
-| `ASC_KEY_P8_BASE64` | indirilen `AuthKey_XXXX.p8` base64 (yalnız bir kez indirilir) |
+| `ASC_KEY_ID` | `C4J9MZKY5M` (ORBIT POP CI anahtarı; gizli değil) |
+| `ASC_ISSUER_ID` | App Store Connect → Users and Access → Integrations sayfasındaki Issuer ID (gizli değil) |
+| `ASC_KEY_P8` | İndirilen `AuthKey_C4J9MZKY5M.p8` dosyasının **metin içeriği** (Not Defteri ile açıp `-----BEGIN PRIVATE KEY-----` satırlarıyla birlikte tamamını yapıştırın; base64 gerekmez) |
 | `ADMOB_IOS_APP_ID` | `ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY` (iOS uygulama kimliği) |
 | `VITE_ADMOB_IOS_INTERSTITIAL`, `VITE_ADMOB_IOS_REWARDED` | iOS reklam birimi kimlikleri (`.../1234567890`) |
 | `VITE_ADMOB_ANDROID_INTERSTITIAL`, `VITE_ADMOB_ANDROID_REWARDED` | `verify-release.mjs` dört kimliği birlikte ister; Android aşamasına kadar yer tutucu **gerçek biçimli** değer gerekir. Android AdMob birimlerini oluşturunca doldurun. |
+
+İmzalama: Sertifika ve profil Apple tarafında `-allowProvisioningUpdates` ile otomatik üretilir; `.p12`, profil veya sertifika parolası GEREKMEZ. Takım kimliği (`C7B48BF848`) gizli değildir, workflow içinde yazılıdır.
 
 Güvenlik: Parolaları/anahtarları **sohbete, e-postaya veya repoya yazmayın**; yalnız GitHub Secrets ekranına yapıştırın. `ios-production` ortamına zorunlu onaylayıcı ekleyin, `main` dışı dallardan çalışmasını kısıtlayın.
 
 ## Sizin yapmanız gerekenler (Apple Developer)
 1. Apple Developer Program üyeliği (yıllık ücretli) etkin olmalı.
 2. Certificates, Identifiers & Profiles → **Identifiers**: `com.orbitpop.studio` App ID'sini kaydedin. **Zaten başka bir hesapta kayıtlıysa söyleyin; kimliği biz değiştirmeyiz, birlikte karar veririz.** (Bu ortamdan uygunluk kontrol edilemedi.)
-3. **Distribution sertifikası** üretin (Mac olmadan: tarayıcıdan CSR için OpenSSL kullanılabilir; adımlar için isterseniz ayrıca yazarım) ve `.p12` olarak dışa aktarın.
-4. **App Store provisioning profile** oluşturun (App ID + sertifika).
+3. (Gerekmiyor) Sertifika/profil elle üretilmez; bulut imzalama halleder.
+4. (Yapıldı) App ID `com.orbitpop.studio` kayıtlı.
 5. App Store Connect'te uygulamayı oluşturun (ad, bundle ID, SKU, birincil dil).
-6. App Store Connect API anahtarı üretin (App Manager yetkisi).
+6. (Yapıldı) "ORBIT POP CI" API anahtarı (Admin; bulut sertifikası için gerekli).
 7. AdMob'da iOS uygulaması ekleyin → uygulama kimliği + 2 reklam birimi (Interstitial, Rewarded). Test cihazı/`app-ads.txt` gerekiyorsa ekleyin.
 8. Gizlilik politikası URL'si + ORBIT POP destek e-postası (bkz. `docs/PRIVACY_INVENTORY.md` §4).
 9. Secrets'ı yukarıdaki gibi girin → önce `upload_to_testflight=false` ile çalıştırıp IPA'yı artifact olarak doğrulayın → sonra `true`.
