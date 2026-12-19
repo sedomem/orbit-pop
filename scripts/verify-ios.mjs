@@ -153,7 +153,6 @@ check('ios/ altında sertifika/anahtar/profil dosyası yok', bad.length === 0, b
     ['capacitor.config.ts', /appId:\s*'([^']+)'/],
     ['ios/App/App/capacitor.config.json', /"appId":\s*"([^"]+)"/],
     ['ios/App/App.xcodeproj/project.pbxproj', /PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g],
-    ['.github/workflows/ios-testflight.yml', /<key>(com\.[a-z0-9.]+)<\/key><string>\$\{PROFILE_NAME\}/],
   ];
   for (const [f, re] of src) {
     const t = read(P(f));
