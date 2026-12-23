@@ -40,6 +40,17 @@ jobs:
           ok('service worker yok', not any(x.endswith('sw.js') for x in pub)); ok('gizli dosya yok', not any(re.search(r'\.(p8|p12|env|keystore)$|service-account', x) for x in n))
           print('toplam dosya', len(n), 'web', len(pub)); sys.exit(1 if bad else 0)
           P
+  webkit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: |
+          npm ci --no-audit --no-fund && npm run build:native-test
+          npm i --no-save playwright@1 && npx playwright install --with-deps webkit >/dev/null 2>&1
+          npx vite preview --port 4173 >/tmp/web.log 2>&1 &
+          sleep 5; node scripts/webkit-duman.mjs
   iphone:
     strategy:
       fail-fast: false
@@ -70,7 +81,8 @@ jobs:
           # Aynı uygulama bu kez doğrudan bölümle açılır
           sed -i '' 's#<head>#<head><script>history.replaceState(null,"","?autostart=1")</script>#' "$APP/public/index.html"
           xcrun simctl terminate $UD com.orbitpop.studio || true; xcrun simctl install $UD "$APP"
-          PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}'); sleep 45; shot ios_oyun
+          PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}'); for t in 1 2 3 4; do sleep 40; shot ios_oyun$t; done
+          xcrun simctl spawn $UD log show --last 4m --predicate 'process == "App" OR process CONTAINS "WebContent"' --style compact 2>/dev/null | grep -iE 'error|exception|crash|⚡' | cut -c1-240 | tail -25 || true
           ps -p $PID >/dev/null && echo "OK oyun ayakta" || { echo "HATA oyun kapandi"; exit 1; }
   android:
     strategy:
