@@ -53,7 +53,6 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: |
           npm ci --no-audit --no-fund && npm run build:native-test && npx cap sync ios
-          npx vite preview --port 4173 >/tmp/web.log 2>&1 &
       - name: Simülatör derlemesi
         run: |
           set -o pipefail
@@ -68,7 +67,11 @@ jobs:
           shot(){ xcrun simctl io $UD screenshot --type=png /tmp/$1.png >/dev/null 2>&1; sips -s format jpeg -s formatOptions 55 -Z 900 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "GORSEL-$1-BAS"; base64 -i /tmp/$1.jpg | fold -w 180; echo "GORSEL-$1-SON"; }
           PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}'); sleep 25; shot ios_acilis; sleep 10
           ps -p $PID >/dev/null && echo "OK uygulama ayakta" || { echo "HATA uygulama kapandi"; ls -t ~/Library/Logs/DiagnosticReports | head; exit 1; }
-          xcrun simctl openurl $UD "http://localhost:4173/?autostart=1"; sleep 25; shot ios_oyun
+          # Aynı uygulama bu kez doğrudan bölümle açılır
+          sed -i '' 's#<head>#<head><script>history.replaceState(null,"","?autostart=1")</script>#' "$APP/public/index.html"
+          xcrun simctl terminate $UD com.orbitpop.studio || true; xcrun simctl install $UD "$APP"
+          PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}'); sleep 45; shot ios_oyun
+          ps -p $PID >/dev/null && echo "OK oyun ayakta" || { echo "HATA oyun kapandi"; exit 1; }
   android:
     strategy:
       fail-fast: false
