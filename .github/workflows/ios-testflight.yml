@@ -174,10 +174,28 @@ jobs:
           retention-days: 7
 
       - name: TestFlight'a yükle (App Store Connect API anahtarı ile)
+        id: altool
         if: ${{ inputs.upload_to_testflight }}
+        timeout-minutes: 6
+        continue-on-error: true
         run: |
           xcrun altool --upload-app --type ios -f out/OrbitPop.ipa \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      # altool nadiren takılıyor; o durumda aynı arşiv xcodebuild ile yüklenir
+      - name: TestFlight'a yükle (yedek yol - xcodebuild)
+        if: ${{ inputs.upload_to_testflight && steps.altool.outcome != 'success' }}
+        timeout-minutes: 15
+        run: |
+          /usr/libexec/PlistBuddy -c "Add :destination string upload" "$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/OrbitPop.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export-upload" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       - name: Temizlik (API anahtarı)
         if: always()

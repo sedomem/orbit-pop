@@ -35,4 +35,4 @@ def make(lang,n,w,h,out):
 if __name__=='__main__':
     for lang in T:
         for i,n in enumerate(ORDER):
-            make(lang,n,1206,2622,f'store-assets/v2/{lang}/ios-{i+1}.jpg'); make(lang,n,1200,2400,f'store-assets/v2/{lang}/play-{i+1}.jpg')
+            make(lang,n,1206,2622,f'store-assets/v2/{lang}/ios-{i+1}.jpg'); make(lang,n,1080,1920,f'store-assets/v2/{lang}/play-{i+1}.jpg')
