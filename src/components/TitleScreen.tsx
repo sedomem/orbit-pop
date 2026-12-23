@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import { artUrl } from '../game/art';
+import { artUrl, img, preloadGameArt } from '../game/art';
 import { t } from '../i18n/translations';
 import { canClaimDailyReward, getTotalStars, getUnclaimedAchievementsCount } from '../persistence/saveManager';
 import type { SaveDataV2, ScreenOverlay } from '../types/game';
@@ -17,6 +18,16 @@ interface TitleScreenProps {
 export function TitleScreen({ save, paused = false, onStartCampaignLevel, onOpenOverlay, onAnswerConsent }: TitleScreenProps) {
   const lang = save.settings.language;
   const trophies = getUnclaimedAchievementsCount(save);
+  // Oyna'ya basınca boş sahne görünmesin: sıradaki dünyanın görselleri burada hazırlanır
+  const world = Math.min(5, Math.ceil(save.highestUnlockedLevel / 20));
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      preloadGameArt(world, save.equippedBubbleStyle);
+      img(`bg${world}`);
+      img(`depth${world}`);
+    }, 400);
+    return () => window.clearTimeout(id);
+  }, [world, save.equippedBubbleStyle]);
   const asking = !save.settings.privacyConsentAnswered;
   const tiles: Array<[ScreenOverlay, string, string, string | null]> = [
     ['worlds', 'map', t(lang, 'worlds'), null],

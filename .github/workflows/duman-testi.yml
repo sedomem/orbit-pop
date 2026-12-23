@@ -41,7 +41,11 @@ jobs:
           print('toplam dosya', len(n), 'web', len(pub)); sys.exit(1 if bad else 0)
           P
   iphone:
-    runs-on: macos-26-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +60,7 @@ jobs:
           xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO | tail -n 8
       - name: Aç, izle, ekranını al
+        timeout-minutes: 25
         run: |
           UD=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPhone' in x['name']][-1])")
           xcrun simctl boot $UD; xcrun simctl bootstatus $UD -b >/dev/null
