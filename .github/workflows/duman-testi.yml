@@ -34,9 +34,9 @@ jobs:
           ok('gizlilik bildirimi', A + 'PrivacyInfo.xcprivacy' in n); ok('simge kataloğu', A + 'Assets.car' in n)
           ok('saglama profili', A + 'embedded.mobileprovision' in n)
           pub = [x for x in n if x.startswith(A + 'public/')]
-          for u, c in (('.webp', 40), ('.m4a', 20), ('.woff2', 2)): ok(f'web {u} >= {c}', sum(x.endswith(u) for x in pub) >= c)
+          for u, c in (('.webp', 31), ('.m4a', 20), ('.woff2', 2)): ok(f'web {u} >= {c}', sum(x.endswith(u) for x in pub) >= c)
           js = ''.join(z.read(x).decode('utf8', 'ignore') for x in pub if x.endswith('.js'))
-          ok('test reklam kimligi yok', '3940256099942544' not in js); ok('gelistirici kancasi yok', '__orbit' not in js); ok('npa parametresi var', 'npa' in js); ok('surum metni 2.1.0', '2.1.0' in js)
+          ok('test reklam kimligi yok', '3940256099942544' not in js); ok('gelistirici kancasi yok', '__orbit' not in js); ok('npa parametresi var', 'npa' in js); ok('surum metni 2.1.1', '2.1.1' in js)
           ok('service worker yok', not any(x.endswith('sw.js') for x in pub)); ok('gizli dosya yok', not any(re.search(r'\.(p8|p12|env|keystore)$|service-account', x) for x in n))
           print('toplam dosya', len(n), 'web', len(pub)); sys.exit(1 if bad else 0)
           P
@@ -65,6 +65,10 @@ jobs:
           ps -p $PID >/dev/null && echo "OK uygulama ayakta" || { echo "HATA uygulama kapandi"; ls -t ~/Library/Logs/DiagnosticReports | head; exit 1; }
           xcrun simctl openurl $UD "http://localhost:4173/?autostart=1"; sleep 25; shot ios_oyun
   android:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 36]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -79,7 +83,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules; sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_7

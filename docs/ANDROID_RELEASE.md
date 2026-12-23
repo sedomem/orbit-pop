@@ -36,7 +36,7 @@ Paket adı (applicationId): `com.orbitpop.studio`. Hedef API: 37 (Play gereksini
 - `android-build.yml`: PR/elle; lint, test, native-test derleme, `cap sync`, `verify-android`, debug APK + **imzasız** AAB. Secret gerekmez, Google TEST reklam kimliğiyle derler. Play'e yüklenemez.
 - `android-release.yml`: yalnız elle ve onayla; secret kontrolü, `build:release`, gerçek AdMob kimliği enjeksiyonu, **imzalı AAB**, artifact; `upload_to_play=true` ve servis hesabı varsa Play'e `draft` yükler.
 
-`versionCode`: girdi boşsa GitHub run numarası; Play'de her yüklemede artmalı. `versionName`: varsayılan `2.1.0` (`-PORBIT_VERSION_NAME` / `ORBIT_VERSION_NAME` ile değişir).
+`versionCode`: girdi boşsa GitHub run numarası; Play'de her yüklemede artmalı. `versionName`: varsayılan `2.1.1` (`-PORBIT_VERSION_NAME` / `ORBIT_VERSION_NAME` ile değişir).
 
 ## Yerel kontrol
 

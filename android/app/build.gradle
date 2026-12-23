@@ -15,7 +15,7 @@ def orbitProp = { String name, String fallback ->
 }
 // Sürüm: CI'da ORBIT_VERSION_CODE (ör. run numarası) ve ORBIT_VERSION_NAME verilir.
 def orbitVersionCode = orbitProp('ORBIT_VERSION_CODE', '1').toInteger()
-def orbitVersionName = orbitProp('ORBIT_VERSION_NAME', '2.1.0')
+def orbitVersionName = orbitProp('ORBIT_VERSION_NAME', '2.1.1')
 // AdMob UYGULAMA kimliği: varsayılan Google TEST kimliği. Gerçek kimlik yalnızca release CI'da ORBIT_ADMOB_APP_ID ile gelir.
 def orbitAdmobAppId = orbitProp('ORBIT_ADMOB_APP_ID', 'ca-app-pub-3940256099942544~3347511713')
 // İmzalama: dört değerin HEPSİ varsa imzalanır; yoksa release İMZASIZ derlenir (hata vermez).

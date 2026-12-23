@@ -36,19 +36,53 @@
   :focus-visible { outline: 3px solid #7cd8ff; outline-offset: 3px; }
 }
 
+/* dvh bilmeyen eski WebView'lar için */
+@supports not (height: 1dvh) {
+  .h-dvh { height: 100vh; }
+}
+
 @layer components {
   .font-display { font-family: var(--font-display); }
+  /* Kontur text-shadow ile çizilir: paint-order'ı HTML yazısında bilmeyen eski Android
+     WebView'larda -webkit-text-stroke harfin içini de kapatıp yazıyı okunmaz yapıyor. */
+  .title-text, .num, .btn, .map-node {
+    text-shadow:
+    calc(var(--r) * 1) calc(var(--r) * 0) 0 var(--o),
+    calc(var(--r) * 0.92) calc(var(--r) * 0.38) 0 var(--o),
+    calc(var(--r) * 0.71) calc(var(--r) * 0.71) 0 var(--o),
+    calc(var(--r) * 0.38) calc(var(--r) * 0.92) 0 var(--o),
+    calc(var(--r) * 0) calc(var(--r) * 1) 0 var(--o),
+    calc(var(--r) * -0.38) calc(var(--r) * 0.92) 0 var(--o),
+    calc(var(--r) * -0.71) calc(var(--r) * 0.71) 0 var(--o),
+    calc(var(--r) * -0.92) calc(var(--r) * 0.38) 0 var(--o),
+    calc(var(--r) * -1) calc(var(--r) * 0) 0 var(--o),
+    calc(var(--r) * -0.92) calc(var(--r) * -0.38) 0 var(--o),
+    calc(var(--r) * -0.71) calc(var(--r) * -0.71) 0 var(--o),
+    calc(var(--r) * -0.38) calc(var(--r) * -0.92) 0 var(--o),
+    calc(var(--r) * -0) calc(var(--r) * -1) 0 var(--o),
+    calc(var(--r) * 0.38) calc(var(--r) * -0.92) 0 var(--o),
+    calc(var(--r) * 0.71) calc(var(--r) * -0.71) 0 var(--o),
+    calc(var(--r) * 0.92) calc(var(--r) * -0.38) 0 var(--o),
+    calc(var(--r) * 1) calc(var(--r) * 0 + var(--d)) 0 var(--o),
+    calc(var(--r) * 0.92) calc(var(--r) * 0.38 + var(--d)) 0 var(--o),
+    calc(var(--r) * 0.71) calc(var(--r) * 0.71 + var(--d)) 0 var(--o),
+    calc(var(--r) * 0.38) calc(var(--r) * 0.92 + var(--d)) 0 var(--o),
+    calc(var(--r) * 0) calc(var(--r) * 1 + var(--d)) 0 var(--o),
+    calc(var(--r) * -0.38) calc(var(--r) * 0.92 + var(--d)) 0 var(--o),
+    calc(var(--r) * -0.71) calc(var(--r) * 0.71 + var(--d)) 0 var(--o),
+    calc(var(--r) * -0.92) calc(var(--r) * 0.38 + var(--d)) 0 var(--o),
+    calc(var(--r) * -1) calc(var(--r) * 0 + var(--d)) 0 var(--o);
+  }
+  .title-text { --o: #1e0c5c; --r: 2.6px; --d: 3px; }
+  .num { --o: #1e0c5c; --r: 2.1px; --d: 2px; }
+  .map-node { --o: #7a2c00; --r: 2.5px; --d: 0px; }
   /* Kabarık başlık ve rakamlar: koyu mor kontur */
   .title-text, .num {
     font-family: var(--font-display);
     font-weight: 400;
     color: #fff;
-    paint-order: stroke fill;
-    -webkit-text-stroke: 5px #1e0c5c;
-    text-shadow: 0 3px 0 #1e0c5c;
     font-variant-numeric: tabular-nums;
   }
-  .num { -webkit-text-stroke-width: 4px; text-shadow: 0 2px 0 #1e0c5c; }
 
   /* Jöle düğme: --a üst, --b alt, --c kenar */
   .btn {
@@ -64,8 +98,7 @@
     font-size: 1.05rem;
     line-height: 1.15;
     color: #fff;
-    paint-order: stroke fill;
-    -webkit-text-stroke: 4px var(--c);
+    --o: var(--c); --r: 2px; --d: 0px;
     background: linear-gradient(180deg, var(--a), var(--b));
     box-shadow: inset 0 3px 0 rgba(255,255,255,.5), inset 0 -4px 0 rgba(0,0,0,.14), 0 5px 0 var(--c), 0 10px 18px rgba(8,0,50,.45);
     transition: transform .08s, box-shadow .08s;
@@ -80,7 +113,6 @@
     pointer-events: none;
   }
   .btn > * { position: relative; }
-  .btn svg { -webkit-text-stroke: 0; }
   .btn:active:not(:disabled) { transform: translateY(4px); box-shadow: inset 0 3px 0 rgba(255,255,255,.35), 0 1px 0 var(--c); }
   .btn:disabled { filter: grayscale(.85) brightness(.72); }
   .btn-gold { --a: #ffe14a; --b: #ff9a0a; --c: #a84300; }
@@ -199,8 +231,6 @@
     border-radius: 50%;
     font-family: var(--font-display);
     font-size: 1.55rem;
-    paint-order: stroke fill;
-    -webkit-text-stroke: 5px #7a2c00;
     background: radial-gradient(circle at 35% 22%, #fff6b0, #ffc21e 42%, #ff8a0a 85%);
     border: 3px solid #fff;
     box-shadow: 0 7px 0 #a84300, 0 13px 16px rgba(4,0,30,.5);
@@ -209,7 +239,7 @@
     width: 80px;
     height: 76px;
     font-size: 1.9rem;
-    -webkit-text-stroke-color: #0c6420;
+    --o: #0c6420;
     background: radial-gradient(circle at 35% 22%, #e2ffb0, #6be63e 42%, #16a030 88%);
     box-shadow: 0 8px 0 #0c6420, 0 0 0 9px rgba(255,255,255,.3), 0 0 34px 10px rgba(140,255,120,.65);
     animation: breathe 1.4s ease-in-out infinite;
@@ -249,7 +279,7 @@
   .hud-top { padding: calc(var(--safe-top) + 10px) 12px 0; }
   .hud-bottom { padding: 0 12px calc(var(--safe-bottom) + 14px); }
   /* Geniş ekranlarda (tablet) oyun sütunu dar tutulur */
-  .game-column { width: min(100vw, 62dvh); }
+  .game-column { width: min(100vw, 62vh); width: min(100vw, 62dvh); }
 
   .rays {
     position: absolute;
