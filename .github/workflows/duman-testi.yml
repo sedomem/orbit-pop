@@ -1,0 +1,87 @@
+# Yayın öncesi duman testi: paketi denetler, oyunu iPhone simülatörü ve Android emülatöründe açıp ekranını alır.
+# Mağazaya hiçbir şey yüklemez, gizli değer kullanmaz (test reklam kimlikleri).
+name: Duman testi (simülatör + paket denetimi)
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_run_id:
+        description: 'Denetlenecek imzalı IPA nın iOS TestFlight çalışma numarası'
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paket:
+    if: ${{ inputs.ipa_run_id != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbitpop-ios-signed-ipa
+          run-id: ${{ inputs.ipa_run_id }}
+          github-token: ${{ github.token }}
+      - run: |
+          python3 - <<'P'
+          import zipfile, plistlib, re, sys, hashlib
+          z = zipfile.ZipFile('OrbitPop.ipa'); A = 'Payload/App.app/'; n = z.namelist(); bad = []
+          p = plistlib.loads(z.read(A + 'Info.plist'))
+          for k in ('CFBundleIdentifier','CFBundleShortVersionString','CFBundleVersion','MinimumOSVersion','DTXcode','DTSDKName','UIDeviceFamily','UISupportedInterfaceOrientations','ITSAppUsesNonExemptEncryption','NSUserTrackingUsageDescription'): print(k, '=', p.get(k))
+          def ok(ad, c): print('OK  ' if c else 'HATA', ad); bad.append(ad) if not c else None
+          ok('kimlik', p['CFBundleIdentifier'] == 'com.orbitpop.studio'); ok('surum 1.1', p['CFBundleShortVersionString'] == '1.1')
+          g = p.get('GADApplicationIdentifier', ''); ok('gercek AdMob uygulama kimligi', bool(re.fullmatch(r'ca-app-pub-\d{16}~\d{10}', g)) and '3940256099942544' not in g)
+          ok('SKAdNetwork listesi', len(p.get('SKAdNetworkItems', [])) > 40); ok('ATT metni yok (ATT kapali)', 'NSUserTrackingUsageDescription' not in p)
+          ok('gizlilik bildirimi', A + 'PrivacyInfo.xcprivacy' in n); ok('simge kataloğu', A + 'Assets.car' in n)
+          ok('saglama profili', A + 'embedded.mobileprovision' in n)
+          pub = [x for x in n if x.startswith(A + 'public/')]
+          for u, c in (('.webp', 40), ('.m4a', 20), ('.woff2', 2)): ok(f'web {u} >= {c}', sum(x.endswith(u) for x in pub) >= c)
+          js = ''.join(z.read(x).decode('utf8', 'ignore') for x in pub if x.endswith('.js'))
+          ok('test reklam kimligi yok', '3940256099942544' not in js); ok('gelistirici kancasi yok', '__orbit' not in js); ok('npa parametresi var', 'npa' in js); ok('surum metni 2.1.0', '2.1.0' in js)
+          ok('service worker yok', not any(x.endswith('sw.js') for x in pub)); ok('gizli dosya yok', not any(re.search(r'\.(p8|p12|env|keystore)$|service-account', x) for x in n))
+          print('toplam dosya', len(n), 'web', len(pub)); sys.exit(1 if bad else 0)
+          P
+  iphone:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: |
+          npm ci --no-audit --no-fund && npm run build:native-test && npx cap sync ios
+          npx vite preview --port 4173 >/tmp/web.log 2>&1 &
+      - name: Simülatör derlemesi
+        run: |
+          set -o pipefail
+          xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO | tail -n 8
+      - name: Aç, izle, ekranını al
+        run: |
+          UD=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPhone' in x['name']][-1])")
+          xcrun simctl boot $UD; xcrun simctl bootstatus $UD -b >/dev/null
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name App.app -maxdepth 2 | head -1); xcrun simctl install $UD "$APP"
+          shot(){ xcrun simctl io $UD screenshot --type=png /tmp/$1.png >/dev/null 2>&1; sips -s format jpeg -s formatOptions 55 -Z 900 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "GORSEL-$1-BAS"; base64 -i /tmp/$1.jpg | fold -w 180; echo "GORSEL-$1-SON"; }
+          PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}'); sleep 25; shot ios_acilis; sleep 10
+          ps -p $PID >/dev/null && echo "OK uygulama ayakta" || { echo "HATA uygulama kapandi"; ls -t ~/Library/Logs/DiagnosticReports | head; exit 1; }
+          xcrun simctl openurl $UD "http://localhost:4173/?autostart=1"; sleep 25; shot ios_oyun
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: |
+          npm ci --no-audit --no-fund && npm run build:native-test && npx cap sync android
+          cd android && ./gradlew --no-daemon -q assembleDebug
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules; sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: false
+          script: bash scripts/android-duman.sh
