@@ -122,7 +122,7 @@ if (iconContents) {
 const sb = read(P('ios/App/App/Base.lproj/LaunchScreen.storyboard'));
 check('LaunchScreen.storyboard mevcut', !!sb);
 if (sb) {
-  check('LaunchScreen koyu #070B19 arka plan', /red="0\.027" green="0\.043" blue="0\.098"/.test(sb));
+  check('LaunchScreen koyu #0B0630 arka plan', /red="0\.043" green="0\.024" blue="0\.188"/.test(sb));
   check('LaunchScreen Splash görseli kullanıyor', /image="Splash"/.test(sb) || /name="Splash"/.test(sb));
 }
 const splashDir = P('ios/App/App/Assets.xcassets/Splash.imageset');

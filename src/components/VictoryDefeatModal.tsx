@@ -1,19 +1,12 @@
-import { useRef, useState } from 'react';
-import {
-  ArrowRight,
-  Coins,
-  Globe2,
-  Play,
-  RotateCcw,
-  Share2,
-  Sparkles,
-  Star,
-} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Share2 } from 'lucide-react';
 import { t } from '../i18n/translations';
 import { adManager } from '../monetization/AdManager';
 import { soundEngine } from '../audio/SoundEngine';
 import { nativeBridge } from '../platform/nativeBridge';
 import type { LanguageCode, RunOutcome } from '../types/game';
+import { PowerUpOrb } from './OrbImage';
+import { Icon } from './Sheet';
 
 interface VictoryDefeatModalProps {
   outcome: RunOutcome;
@@ -73,165 +66,117 @@ export function VictoryDefeatModal({
         setAdFailed(true);
       }
     } finally {
-      soundEngine.resumeFromBackground(false);
+      soundEngine.resumeFromBackground();
       adBusyRef.current = false;
       setLoadingAd(false);
     }
   };
 
+  const [shown, setShown] = useState(0);
+  const [count, setCount] = useState(0);
+  // Yıldızlar sırayla konar, puan sayarak artar
+  useEffect(() => {
+    const timers = Array.from({ length: outcome.stars }, (_, i) =>
+      window.setTimeout(() => {
+        setShown(i + 1);
+        soundEngine.play('star', 1, 1 + i * 0.12);
+      }, 380 + i * 330),
+    );
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (now: number) => {
+      const q = Math.min(1, (now - t0) / 1100);
+      setCount(Math.round(outcome.score * (1 - (1 - q) ** 3)));
+      if (q < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+      cancelAnimationFrame(raf);
+    };
+  }, [outcome]);
+
+  const locale = lang === 'tr' ? 'tr-TR' : 'en-US';
+  const win = outcome.victory;
+
   return (
-    <div
-      className="fixed inset-0 z-40 flex items-center justify-center orbit-modal-backdrop bg-[#040711]/88"
-      role="dialog"
-      aria-modal="true"
-      aria-label={outcome.victory ? t(lang, 'victory') : t(lang, 'defeat')}
-    >
-      <div className="animate-modal-pop w-full max-w-md orbit-modal-panel overflow-y-auto orbit-scroll rounded-2xl bg-[#0B1124] border border-slate-700/80 p-5 sm:p-6 shadow-2xl">
-        {/* Title & Stars */}
-        <div className="text-center">
-          <div className="text-xs text-slate-400 font-medium">
-            {outcome.mode === 'challenge'
-              ? t(lang, 'challenges')
-              : `${t(lang, 'level')} ${outcome.levelId}`}{' '}
-            · {lang === 'tr' ? outcome.levelNameTr : outcome.levelName}
+    <div className="fixed inset-0 z-40 flex items-center justify-center orbit-modal-backdrop" role="dialog" aria-modal="true" aria-label={win ? t(lang, 'victory') : t(lang, 'defeat')}>
+      {win && <div className="rays" aria-hidden="true" />}
+      <div className="relative w-full max-w-sm animate-modal-pop">
+        {win && (
+          <div className="flex items-end justify-center -mb-9 relative z-10">
+            {[1, 2, 3].map((i) => (
+              <span key={i} className={`relative ${i === 2 ? 'w-[124px] h-[124px] -mx-3 mb-3' : 'w-24 h-24'} ${i === 1 ? '-rotate-12' : i === 3 ? 'rotate-12' : ''}`}>
+                <Icon name="star_off" className="absolute inset-0 w-full h-full" />
+                {shown >= i && <Icon name="star" className="absolute inset-0 w-full h-full animate-star-land drop-shadow-[0_0_22px_rgba(255,205,60,.9)]" />}
+              </span>
+            ))}
           </div>
-
-          <h2
-            className={`font-display font-extrabold text-3xl mt-1 ${
-              outcome.victory ? 'text-white' : 'text-rose-200'
-            }`}
-          >
-            {outcome.victory ? t(lang, 'victory') : t(lang, 'defeat')}
-          </h2>
-
-          {outcome.victory && (
-            <div className="flex items-center justify-center gap-2.5 my-4">
-              {[1, 2, 3].map((idx) => (
-                <Star
-                  key={idx}
-                  className={`w-10 h-10 transition-transform ${
-                    outcome.stars >= idx
-                      ? 'text-amber-400 fill-amber-400 scale-105 drop-shadow-[0_0_14px_rgba(251,191,36,0.45)]'
-                      : 'text-slate-700'
-                  }`}
-                />
-              ))}
-            </div>
-          )}
-
+        )}
+        <div className={`panel px-5 pb-5 text-center ${win ? 'pt-12' : 'pt-6'}`}>
+          <p className="text-sm font-extrabold text-violet-200">
+            {outcome.mode === 'challenge' ? t(lang, 'challenges') : `${t(lang, 'level')} ${outcome.levelId}`} · {lang === 'tr' ? outcome.levelNameTr : outcome.levelName}
+          </p>
+          <h2 className="title-text text-[40px] leading-tight">{win ? t(lang, 'victory') : t(lang, 'defeat')}</h2>
+          <div className="num text-5xl mt-2">{count.toLocaleString(locale)}</div>
+          <p className="text-sm font-bold text-violet-200/80">
+            {t(lang, 'best')}: {outcome.bestScore.toLocaleString(locale)}
+          </p>
           {outcome.leveledUp && (
-            <div className="mt-2 mb-3 inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
-              <Sparkles className="w-4 h-4" aria-hidden="true" />
-              <span>
-                {t(lang, 'levelUpBanner')} Lv.{outcome.newPlayerLevel}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Mastery Metrics Grid */}
-        <div className="grid grid-cols-2 gap-2.5 my-4">
-          <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
-            <div className="text-[11px] text-slate-400">{t(lang, 'score')}</div>
-            <div className="font-mono-num font-bold text-xl text-white tabular-nums">
-              {outcome.score}
-            </div>
-            <div className="text-[11px] text-slate-500 font-mono-num tabular-nums">
-              {t(lang, 'best')}: {outcome.bestScore}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
-            <div className="text-[11px] text-slate-400">{t(lang, 'coinsEarned')}</div>
-            <div className="font-mono-num font-bold text-xl text-amber-300 flex items-center gap-1.5 tabular-nums">
-              <Coins className="w-4 h-4" aria-hidden="true" />+{outcome.coinsEarned}
-            </div>
-            <div className="text-[11px] text-cyan-300 font-mono-num tabular-nums">
-              +{outcome.xpEarned} {t(lang, 'xpEarned')}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
-            <div className="text-[11px] text-slate-400">{t(lang, 'maxCombo')}</div>
-            <div className="font-mono-num font-bold text-lg text-white tabular-nums">
-              ×{Math.max(1, outcome.maxCombo)}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
-            <div className="text-[11px] text-slate-400">{t(lang, 'accuracy')}</div>
-            <div className="font-mono-num font-bold text-lg text-emerald-300 tabular-nums">
-              {outcome.accuracyPercent}%
-            </div>
-          </div>
-        </div>
-
-        {/* Actions */}
-        <div className="space-y-2.5 mt-4">
-          {outcome.victory && hasNextLevel ? (
-            <button
-              type="button"
-              data-start="true"
-              onClick={onNextLevel}
-              className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-base flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <span>{t(lang, 'nextLevel')}</span>
-              <ArrowRight className="w-5 h-5" aria-hidden="true" />
-            </button>
-          ) : null}
-
-          {!outcome.victory && !outcome.extraShotAdUsed && adManager.isRewardedAvailable() && (
-            <>
-            <button
-              type="button"
-              disabled={loadingAd}
-              onClick={handleRewardedAd}
-              className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-display font-bold text-base flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-slate-950" aria-hidden="true" />
-              <span>
-                {loadingAd ? t(lang, 'adLoading') : t(lang, 'watchAdShots')}
-              </span>
-            </button>
-              {adFailed && (
-                <p className="text-center text-xs text-amber-300" role="status">
-                  {t(lang, 'adNotAvailable')}
-                </p>
-              )}
-            </>
+            <p className="mt-2 font-extrabold text-cyan-300">
+              {t(lang, 'levelUpBanner')} Lv.{outcome.newPlayerLevel}
+            </p>
           )}
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              data-start={!outcome.victory || !hasNextLevel ? 'true' : undefined}
-              onClick={onReplay}
-              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-medium text-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4 text-cyan-400" aria-hidden="true" />
-              <span>{outcome.victory ? t(lang, 'replay') : t(lang, 'tryAgain')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenWorldMap}
-              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-medium text-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Globe2 className="w-4 h-4 text-violet-400" aria-hidden="true" />
-              <span>{t(lang, 'levelMap')}</span>
-            </button>
+          <div className="grid grid-cols-3 gap-2 my-4">
+            <div className="cell">
+              <Icon name="coin" className="w-8 h-8" />
+              <span className="num text-lg">+{outcome.coinsEarned}</span>
+            </div>
+            <div className="cell">
+              <Icon name="flame" className="w-8 h-8" />
+              <span className="num text-lg">x{Math.max(1, outcome.maxCombo)}</span>
+            </div>
+            <div className="cell">
+              <PowerUpOrb id="precision" className="w-8 h-8" />
+              <span className="num text-lg">%{outcome.accuracyPercent}</span>
+            </div>
           </div>
 
-          {outcome.victory && (
-            <button
-              type="button"
-              onClick={() => void handleShareScore()}
-              className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-slate-900/70 hover:bg-slate-800 border border-slate-800 text-slate-300 font-medium text-xs flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Share2 className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
-              <span>{sharedCopied ? t(lang, 'shareCopied') : t(lang, 'shareScore')}</span>
-            </button>
-          )}
+          <div className="space-y-2.5">
+            {win && hasNextLevel && (
+              <button type="button" data-start="true" onClick={onNextLevel} className="btn btn-green w-full min-h-[62px] text-2xl">
+                {t(lang, 'nextLevel')}
+              </button>
+            )}
+            {!win && !outcome.extraShotAdUsed && adManager.isRewardedAvailable() && (
+              <>
+                <button type="button" disabled={loadingAd} onClick={handleRewardedAd} className="btn btn-green w-full min-h-[62px] text-xl">
+                  <Icon name="play" className="w-7 h-7" />
+                  {loadingAd ? t(lang, 'adLoading') : t(lang, 'watchAdShots')}
+                </button>
+                {adFailed && (
+                  <p className="text-sm font-bold text-amber-300" role="status">
+                    {t(lang, 'adNotAvailable')}
+                  </p>
+                )}
+              </>
+            )}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button type="button" data-start={!win || !hasNextLevel ? 'true' : undefined} onClick={onReplay} className={`btn ${win ? 'btn-blue' : 'btn-gold'} min-h-[52px]`}>
+                {win ? t(lang, 'replay') : t(lang, 'tryAgain')}
+              </button>
+              <button type="button" onClick={onOpenWorldMap} className="btn btn-blue min-h-[52px]">
+                {t(lang, 'mapShort')}
+              </button>
+            </div>
+            {win && (
+              <button type="button" onClick={() => void handleShareScore()} className="inline-flex items-center gap-2 min-h-[44px] px-4 text-sm font-extrabold text-violet-100">
+                <Share2 className="w-4 h-4" aria-hidden="true" />
+                {sharedCopied ? t(lang, 'shareCopied') : t(lang, 'shareScore')}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

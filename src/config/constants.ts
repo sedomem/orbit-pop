@@ -10,18 +10,20 @@ export const BOARD_CONFIG = {
   width: 440,
   height: 760,
   cols: 11,
-  maxRows: 17,
+  maxRows: 44,
   radius: 19,
   rowHeight: 33,
   topMargin: 36,
   leftPadding: 11,
   launcherX: 220,
   launcherY: 696,
-  dangerLineY: 618,
-  projectileSpeed: 1080,
+  projectileSpeed: 1250,
   minAimAngleDeg: 14,
   maxAimAngleDeg: 166,
 } as const;
+
+/** Bekçi her kaç atışta bir saldırır */
+export const BOSS_ATTACK_EVERY = 3;
 
 export interface BubblePaletteEntry {
   id: BubbleColor;
@@ -39,8 +41,8 @@ export const BUBBLE_PALETTE: Record<BubbleColor, BubblePaletteEntry> = {
     id: 'ruby',
     label: 'Crimson',
     labelTr: 'Yakut',
-    main: '#F43F5E',
-    highlight: '#FDA4AF',
+    main: '#FF2A3D',
+    highlight: '#FFB08A',
     shadow: '#881337',
     glow: 'rgba(244, 63, 94, 0.55)',
     symbol: 'triangle',
@@ -49,18 +51,18 @@ export const BUBBLE_PALETTE: Record<BubbleColor, BubblePaletteEntry> = {
     id: 'cyan',
     label: 'Cobalt',
     labelTr: 'Safir',
-    main: '#06B6D4',
-    highlight: '#A5F3FC',
-    shadow: '#164E63',
-    glow: 'rgba(6, 182, 212, 0.55)',
+    main: '#1E90FF',
+    highlight: '#9BE4FF',
+    shadow: '#0A2E7A',
+    glow: 'rgba(30, 144, 255, 0.55)',
     symbol: 'circle',
   },
   emerald: {
     id: 'emerald',
     label: 'Jade',
     labelTr: 'Zümrüt',
-    main: '#10B981',
-    highlight: '#A7F3D0',
+    main: '#22D34A',
+    highlight: '#D2FF7A',
     shadow: '#064E3B',
     glow: 'rgba(16, 185, 129, 0.55)',
     symbol: 'diamond',
@@ -69,8 +71,8 @@ export const BUBBLE_PALETTE: Record<BubbleColor, BubblePaletteEntry> = {
     id: 'amber',
     label: 'Solar',
     labelTr: 'Kehribar',
-    main: '#F59E0B',
-    highlight: '#FDE68A',
+    main: '#FFB300',
+    highlight: '#FFF09A',
     shadow: '#78350F',
     glow: 'rgba(245, 158, 11, 0.55)',
     symbol: 'star',
@@ -79,8 +81,8 @@ export const BUBBLE_PALETTE: Record<BubbleColor, BubblePaletteEntry> = {
     id: 'violet',
     label: 'Nebula',
     labelTr: 'Ametist',
-    main: '#A855F7',
-    highlight: '#E9D5FF',
+    main: '#A233FF',
+    highlight: '#F0B8FF',
     shadow: '#4C1D95',
     glow: 'rgba(168, 85, 247, 0.55)',
     symbol: 'hex',
@@ -107,7 +109,6 @@ export const WORLDS: WorldDefinition[] = [
     subtitleTr: 'Biyolüminesan Yörünge Bahçesi',
     accentHex: '#10B981',
     secondaryHex: '#06B6D4',
-    backdropUrl: '/src/assets/images/world_neon_garden_1797516348024.webp',
     levelRange: [1, 20],
   },
   {
@@ -119,7 +120,6 @@ export const WORLDS: WorldDefinition[] = [
     subtitleTr: 'Kırılgan Yıldız Mahzenleri',
     accentHex: '#A855F7',
     secondaryHex: '#38BDF8',
-    backdropUrl: '/src/assets/images/world_crystal_galaxy_1797516345645.webp',
     levelRange: [21, 40],
   },
   {
@@ -131,7 +131,6 @@ export const WORLDS: WorldDefinition[] = [
     subtitleTr: 'Erimiş Ekzosfer Ocağı',
     accentHex: '#F97316',
     secondaryHex: '#F59E0B',
-    backdropUrl: '/src/assets/images/world_volcanic_orbit_1797516346347.webp',
     levelRange: [41, 60],
   },
   {
@@ -143,7 +142,6 @@ export const WORLDS: WorldDefinition[] = [
     subtitleTr: 'Sıfır Altı Elmas Akıntısı',
     accentHex: '#38BDF8',
     secondaryHex: '#818CF8',
-    backdropUrl: '/src/assets/images/world_cryo_nebula_1797535905269.webp',
     levelRange: [61, 80],
   },
   {
@@ -155,12 +153,9 @@ export const WORLDS: WorldDefinition[] = [
     subtitleTr: 'Olay Ufku Hiper Çekirdeği',
     accentHex: '#EC4899',
     secondaryHex: '#A855F7',
-    backdropUrl: '/src/assets/images/world_quantum_singularity_1797535906629.webp',
     levelRange: [81, 100],
   },
 ];
-
-export const TITLE_BACKDROP_URL = '/src/assets/images/title_bg_1797516345186.webp';
 
 export interface PowerUpMeta {
   id: PowerUpId;

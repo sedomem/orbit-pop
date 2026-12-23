@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { soundEngine } from './audio/SoundEngine';
+import { soundEngine, type Track } from './audio/SoundEngine';
 import { AchievementsModal } from './components/AchievementsModal';
 import { ChallengeModeModal } from './components/ChallengeModeModal';
 import { CosmeticsModal } from './components/CosmeticsModal';
@@ -85,16 +85,6 @@ function OrbitPopApp() {
     }
   }, [save.settings.privacyConsentAnswered]);
 
-  // Mirror game state to document.body.dataset.state
-  useEffect(() => {
-    document.body.dataset.state = gameState;
-    if (gameState === 'playing') {
-      soundEngine.startMusic();
-    } else if (gameState === 'paused' || gameState === 'gameover') {
-      soundEngine.stopMusic();
-    }
-  }, [gameState]);
-
   // Native mobile lifecycle & hardware back button handling (Play Store / App Store)
   useEffect(() => {
     return nativeBridge.registerLifecycleHandlers({
@@ -103,7 +93,7 @@ function OrbitPopApp() {
         setGameState((prev) => (prev === 'playing' ? 'paused' : prev));
       },
       onForeground: () => {
-        soundEngine.resumeFromBackground(gameState === 'playing' && overlay === 'none');
+        soundEngine.resumeFromBackground();
       },
       onBackButton: () => {
         if (overlay !== 'none') {
@@ -127,7 +117,7 @@ function OrbitPopApp() {
 
   const startCampaignLevel = useCallback((levelId: number) => {
     soundEngine.unlock();
-    soundEngine.playClick();
+    soundEngine.play('click');
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -142,7 +132,7 @@ function OrbitPopApp() {
 
   const startChallenge = useCallback((challengeId: string) => {
     soundEngine.unlock();
-    soundEngine.playClick();
+    soundEngine.play('click');
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -171,6 +161,7 @@ function OrbitPopApp() {
         bestScore: save.challengeProgress[ch.id]?.bestScore ?? 0,
         layout: ch.layout,
         rewardCoins: ch.rewardCoins,
+        goal: 'clear',
       };
     }
 
@@ -188,6 +179,8 @@ function OrbitPopApp() {
       bestScore: save.levelProgress[lvl.id]?.bestScore ?? 0,
       layout: lvl.layout,
       rewardCoins: 0,
+      goal: lvl.goal,
+      bossHp: lvl.bossHp,
     };
   }, [
     activeMode,
@@ -196,6 +189,14 @@ function OrbitPopApp() {
     save.levelProgress,
     save.challengeProgress,
   ]);
+
+  // Mirror game state to document.body.dataset.state
+  useEffect(() => {
+    document.body.dataset.state = gameState;
+    if (gameState === 'title') soundEngine.playMusic('title');
+    else soundEngine.playMusic(levelConfig.goal === 'boss' ? 'boss' : (`world${levelConfig.worldId}` as Track));
+    soundEngine.duck(gameState === 'paused' || gameState === 'gameover');
+  }, [gameState, levelConfig.goal, levelConfig.worldId]);
 
   const hintText = useMemo(() => {
     if (activeMode === 'challenge') {
@@ -304,7 +305,7 @@ function OrbitPopApp() {
     try {
       await adManager.maybeShowInterstitial();
     } finally {
-      soundEngine.resumeFromBackground(false);
+      soundEngine.resumeFromBackground();
       interstitialBusyRef.current = false;
       proceed();
     }
@@ -322,7 +323,7 @@ function OrbitPopApp() {
 
   const handleAnswerConsent = useCallback((personalizedAds: boolean) => {
     soundEngine.unlock();
-    soundEngine.playClick();
+    soundEngine.play('click');
     setSave((prev) =>
       updateSettings(prev, {
         personalizedAdsConsent: personalizedAds,
@@ -332,7 +333,7 @@ function OrbitPopApp() {
   }, []);
 
   return (
-    <div className="h-dvh w-screen overflow-hidden bg-[#070B19]">
+    <div className="h-dvh w-screen overflow-hidden bg-[#0B0630]">
       <OfflineIndicator lang={save.settings.language} />
 
       {gameState === 'title' ? (
@@ -342,7 +343,7 @@ function OrbitPopApp() {
           onStartCampaignLevel={startCampaignLevel}
           onOpenOverlay={(ov) => {
             soundEngine.unlock();
-            soundEngine.playClick();
+            soundEngine.play('click');
             setOverlay(ov);
           }}
           onAnswerConsent={handleAnswerConsent}
@@ -355,17 +356,8 @@ function OrbitPopApp() {
           extraShotsGrantNonce={extraShotsGrantNonce}
           save={save}
           onPauseToggle={() => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setGameState((s) => (s === 'paused' ? 'playing' : 'paused'));
-          }}
-          onRestart={() => {
-            soundEngine.playClick();
-            setRunOutcome(null);
-              setRunNonce((n) => n + 1);
-            setGameState('playing');
-          }}
-          onMuteToggle={() => {
-            setSave((prev) => updateSettings(prev, { muted: !prev.settings.muted }));
           }}
           onUsePowerUp={handleUsePowerUp}
           onRunFinished={handleRunFinished}
@@ -379,21 +371,21 @@ function OrbitPopApp() {
           lang={save.settings.language}
           muted={save.settings.muted}
           onResume={() => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setGameState('playing');
           }}
           onRestart={() => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setRunOutcome(null);
               setRunNonce((n) => n + 1);
             setGameState('playing');
           }}
           onOpenWorldMap={() => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setOverlay('worlds');
           }}
           onReturnTitle={() => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setRunOutcome(null);
               document.body.dataset.state = 'title';
             setGameState('title');
@@ -412,14 +404,14 @@ function OrbitPopApp() {
           hasNextLevel={runOutcome.mode === 'campaign' && runOutcome.levelId < 100}
           onNextLevel={() => startCampaignLevel(runOutcome.levelId + 1)}
           onReplay={() => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setRunOutcome(null);
               setRunNonce((n) => n + 1);
             document.body.dataset.state = 'playing';
             setGameState('playing');
           }}
           onOpenWorldMap={() => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setOverlay('worlds');
           }}
           onExtraShotsGranted={() => {
@@ -452,7 +444,7 @@ function OrbitPopApp() {
         <DailyRewardsModal
           save={save}
           onClaim={() => {
-            soundEngine.playPowerUp();
+            soundEngine.play('coin');
             setSave((prev) => claimDailyReward(prev).nextSave);
           }}
           onClose={() => setOverlay('none')}
@@ -463,7 +455,7 @@ function OrbitPopApp() {
         <CosmeticsModal
           save={save}
           onUnlockOrEquip={(itemId: LauncherSkinId | BubbleStyleId) => {
-            soundEngine.playClick();
+            soundEngine.play('click');
             setSave((prev) => unlockOrEquipCosmetic(prev, itemId) ?? prev);
           }}
           onClose={() => setOverlay('none')}
@@ -474,7 +466,7 @@ function OrbitPopApp() {
         <AchievementsModal
           save={save}
           onClaimAchievement={(id) => {
-            soundEngine.playPowerUp();
+            soundEngine.play('coin');
             setSave((prev) => claimAchievementReward(prev, id) ?? prev);
           }}
           onClose={() => setOverlay('none')}

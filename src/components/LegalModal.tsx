@@ -2,14 +2,13 @@ import { useState } from 'react';
 import {
   FileText,
   Mail,
-  ShieldCheck,
   Trash2,
   UserX,
-  X,
 } from 'lucide-react';
 import { SUPPORT_EMAIL } from '../config/contact';
 import { t } from '../i18n/translations';
 import type { LanguageCode } from '../types/game';
+import { Sheet, Tabs } from './Sheet';
 
 interface LegalModalProps {
   lang: LanguageCode;
@@ -39,65 +38,21 @@ export function LegalModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center orbit-modal-backdrop bg-[#040711]/92"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t(lang, 'legalTitle')}
+    <Sheet
+      title={t(lang, 'legalTitle')}
+      closeLabel={t(lang, 'close')}
+      onClose={onClose}
+      strip={<Tabs value={tab} onChange={setTab} items={[['privacy', t(lang, 'privacyTab')], ['terms', t(lang, 'termsTab')], ['support', t(lang, 'supportTab')]]} />}
     >
-      <div className="animate-modal-pop w-full max-w-lg orbit-modal-panel flex flex-col rounded-2xl bg-[#0B1124] border border-slate-700/80 shadow-2xl overflow-hidden">
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 gap-3">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-cyan-400" aria-hidden="true" />
-            <h2 className="font-display font-bold text-lg text-white">
-              {t(lang, 'legalTitle')}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t(lang, 'close')}
-            className="h-10 w-10 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Tab Strip */}
-        <div className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-900/40 flex items-center gap-1.5">
-          {(
-            [
-              ['privacy', t(lang, 'privacyTab')],
-              ['terms', t(lang, 'termsTab')],
-              ['support', t(lang, 'supportTab')],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`flex-1 min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                tab === id
-                  ? 'bg-cyan-400 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800/70'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto orbit-scroll p-5 space-y-4 text-xs sm:text-sm text-slate-300 leading-relaxed">
+      <div className="space-y-4 text-[15px] text-violet-50 leading-relaxed">
           {tab === 'privacy' && (
             <div className="space-y-3">
-              <p className="text-[11px] font-mono-num text-cyan-300">
+              <p className="text-[11px] text-cyan-300">
                 ORBIT POP · {t(lang, 'appVersion')}
               </p>
               {lang === 'tr' ? (
                 <>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     1. Yerel Oyun Kaydı
                   </h3>
                   <p>
@@ -105,7 +60,7 @@ export function LegalModal({
                     yalnızca cihazında saklanır. Hesap oluşturman gerekmez ve bu veriler bize
                     gönderilmez.
                   </p>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     2. Reklamlar ve Onay
                   </h3>
                   <p>
@@ -114,7 +69,7 @@ export function LegalModal({
                     göre ilk açılışta Google'ın onay formu gösterilir; seçimini Ayarlar'dan
                     istediğin an değiştirebilirsin. Reklam izlemek zorunlu değildir.
                   </p>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     3. Verilerini Silme
                   </h3>
                   <p>
@@ -122,7 +77,7 @@ export function LegalModal({
                     ilerlemeyi sıfırlama seçeneğiyle silebilirsin. Uygulamayı kaldırmak da yerel
                     verileri siler.
                   </p>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     4. Çocukların Gizliliği
                   </h3>
                   <p>
@@ -131,14 +86,14 @@ export function LegalModal({
                 </>
               ) : (
                 <>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     1. Local Gameplay Storage
                   </h3>
                   <p>
                     Your 100-level progress, stars, coins, cosmetics and settings are stored only
                     on your device. No account is required and this data is not sent to us.
                   </p>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     2. Advertising & Consent
                   </h3>
                   <p>
@@ -147,14 +102,14 @@ export function LegalModal({
                     consent form is shown on first launch; you can change your choice in Settings
                     at any time. Watching ads is never required.
                   </p>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     3. Deleting Your Data
                   </h3>
                   <p>
                     You can delete all game data on your device from the Support tab or by
                     resetting progress in Settings. Uninstalling the app also removes local data.
                   </p>
-                  <h3 className="font-display font-bold text-white text-sm">
+                  <h3 className="font-display font-bold text-white text-base">
                     4. Children’s Privacy
                   </h3>
                   <p>
@@ -167,7 +122,7 @@ export function LegalModal({
 
           {tab === 'terms' && (
             <div className="space-y-3">
-              <div className="flex items-center gap-2 text-cyan-300 text-xs font-semibold">
+              <div className="flex items-center gap-2 text-cyan-300 text-sm font-semibold">
                 <FileText className="w-4 h-4" aria-hidden="true" />
                 <span>ORBIT POP — End User License Terms</span>
               </div>
@@ -199,10 +154,10 @@ export function LegalModal({
 
           {tab === 'support' && (
             <div className="space-y-4">
-              <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5 space-y-1.5">
+              <div className="rounded-xl bg-black/30 border border-white/15 p-3.5 space-y-1.5">
                 {SUPPORT_EMAIL ? (
                   <>
-                    <div className="text-xs text-slate-400">{t(lang, 'supportContact')}</div>
+                    <div className="text-sm text-violet-200">{t(lang, 'supportContact')}</div>
                     <a
                       href={`mailto:${SUPPORT_EMAIL}?subject=ORBIT%20POP%20Support`}
                       className="inline-flex items-center gap-2 text-sm font-semibold text-cyan-300 hover:text-cyan-200 underline-offset-4 hover:underline"
@@ -212,7 +167,7 @@ export function LegalModal({
                     </a>
                   </>
                 ) : null}
-                <div className="text-[11px] font-mono-num text-slate-500 pt-1">
+                <div className="text-[11px] text-slate-500 pt-1">
                   {t(lang, 'appVersion')} · com.orbitpop.studio
                 </div>
               </div>
@@ -222,11 +177,11 @@ export function LegalModal({
                   <UserX className="w-4 h-4 text-rose-400" aria-hidden="true" />
                   <span>{t(lang, 'deleteAccountTitle')}</span>
                 </div>
-                <p className="text-xs text-slate-300">{t(lang, 'deleteAccountDesc')}</p>
+                <p className="text-sm text-violet-50">{t(lang, 'deleteAccountDesc')}</p>
                 <button
                   type="button"
                   onClick={handleDeleteClick}
-                  className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" aria-hidden="true" />
                   <span>
@@ -234,13 +189,12 @@ export function LegalModal({
                   </span>
                 </button>
                 {statusMsg && (
-                  <p className="text-xs font-medium text-emerald-300">{statusMsg.text}</p>
+                  <p className="text-sm font-medium text-emerald-300">{statusMsg.text}</p>
                 )}
               </div>
             </div>
           )}
-        </div>
       </div>
-    </div>
+    </Sheet>
   );
 }

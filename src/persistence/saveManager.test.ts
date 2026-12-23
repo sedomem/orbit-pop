@@ -26,6 +26,7 @@ test('recordRunCompletion awards stars, unlocks next level, and updates XP', () 
     shotsUsed: 8,
     shotsBonus: 2100,
     bubblesPopped: 24,
+    bubblesDropped: 4,
     accuracyPercent: 88,
     extraShotAdUsed: false,
   });

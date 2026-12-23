@@ -8,8 +8,8 @@ import {
   findFloatingBubbles,
   findHexRadiusCells,
   findRowCells,
-  getLowestBubbleBottomY,
   getNeighbors,
+  isInert,
   type GridCoord,
 } from './hexGrid';
 
@@ -22,7 +22,10 @@ export interface ShotResolution {
   scoreGained: number;
   comboCount: number;
   boardCleared: boolean;
-  dangerBreached: boolean;
+  /** Buzu çözülen hücreler */
+  thawedCells: GridCell[];
+  /** Bekçiye verilen hasar */
+  bossDamage: number;
 }
 
 export function calculateMatchScore(
@@ -92,7 +95,8 @@ export function resolveShotOnGrid(
       scoreGained: 0,
       comboCount: 0,
       boardCleared: countTargetBubbles(grid) === 0,
-      dangerBreached: getLowestBubbleBottomY(grid) >= BOARD_CONFIG.dangerLineY,
+      thawedCells: [],
+      bossDamage: 0,
     };
   }
 
@@ -104,15 +108,24 @@ export function resolveShotOnGrid(
   const poppedKeys = new Set<string>();
   const triggeredBoardSpecials: Array<{ row: number; col: number; special: SpecialBubbleType }> = [];
 
+  const thawedCells: GridCell[] = [];
+  let bossDamage = 0;
+  let bossBlasted = false;
+
   const damageCell = (row: number, col: number, damage: number) => {
     const key = `${row},${col}`;
     if (poppedKeys.has(key)) return;
     const cell = grid[row]?.[col];
     if (!cell) return;
 
-    if (cell.special === 'stone' && damage < 2) {
+    if (cell.special === 'boss') {
+      if (damage >= 2 && !bossBlasted) {
+        bossBlasted = true;
+        bossDamage += 4;
+      }
       return;
     }
+    if ((cell.special === 'stone' || cell.special === 'core') && damage < 2) return;
 
     cell.hp -= damage;
     if (cell.hp <= 0) {
@@ -145,7 +158,7 @@ export function resolveShotOnGrid(
     const matchedColors = new Set<BubbleColor>();
     for (const n of neighbors) {
       const nc = grid[n.row][n.col];
-      if (nc && nc.special !== 'stone') {
+      if (nc && !isInert(nc)) {
         matchedColors.add(nc.color);
       }
     }
@@ -154,7 +167,7 @@ export function resolveShotOnGrid(
       // Find connected cells of this color touching any neighbor of the prism
       for (const n of neighbors) {
         const nc = grid[n.row][n.col];
-        if (nc && nc.color === color && nc.special !== 'stone') {
+        if (nc && nc.color === color && !isInert(nc)) {
           const cluster = findColorMatchCluster(grid, n.row, n.col, color);
           for (const item of cluster) {
             damageCell(item.row, item.col, 1);
@@ -194,6 +207,20 @@ export function resolveShotOnGrid(
     }
   }
 
+  // Patlayanların komşuları: buz çözülür, bekçi hasar alır
+  for (const p of poppedCells) {
+    let touchesBoss = false;
+    for (const n of getNeighbors(p.row, p.col)) {
+      const cell = grid[n.row][n.col];
+      if (cell?.special === 'ice') {
+        cell.special = 'normal';
+        cell.flashTimer = 0.25;
+        thawedCells.push(cell);
+      } else if (cell?.special === 'boss') touchesBoss = true;
+    }
+    if (touchesBoss) bossDamage++;
+  }
+
   // Drop disconnected floating islands
   const droppedCells: GridCell[] = [];
   if (poppedCells.length > 0) {
@@ -220,15 +247,13 @@ export function resolveShotOnGrid(
     for (let r = 0; r < BOARD_CONFIG.maxRows; r++) {
       for (let c = 0; c < grid[r].length; c++) {
         const cell = grid[r][c];
-        if (cell) {
+        if (cell && cell.special !== 'boss') {
           grid[r][c] = null;
           droppedCells.push(cell);
         }
       }
     }
   }
-
-  const dangerBreached = !boardCleared && getLowestBubbleBottomY(grid) >= BOARD_CONFIG.dangerLineY;
 
   return {
     placedCoord: snap,
@@ -239,6 +264,7 @@ export function resolveShotOnGrid(
     scoreGained,
     comboCount: nextCombo,
     boardCleared,
-    dangerBreached,
+    thawedCells,
+    bossDamage,
   };
 }

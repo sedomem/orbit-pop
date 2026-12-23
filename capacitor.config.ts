@@ -4,27 +4,27 @@ const config: CapacitorConfig = {
   appId: 'com.orbitpop.studio',
   appName: 'ORBIT POP',
   webDir: 'dist',
-  backgroundColor: '#070B19',
+  backgroundColor: '#0B0630',
   server: {
     androidScheme: 'https',
   },
   ios: {
     contentInset: 'never',
-    backgroundColor: '#070B19',
+    backgroundColor: '#0B0630',
   },
   android: {
-    backgroundColor: '#070B19',
+    backgroundColor: '#0B0630',
     allowMixedContent: false,
   },
   plugins: {
     SplashScreen: {
       launchShowDuration: 1200,
-      backgroundColor: '#070B19',
+      backgroundColor: '#0B0630',
       showSpinner: false,
     },
     StatusBar: {
       style: 'DARK',
-      backgroundColor: '#070B19',
+      backgroundColor: '#0B0630',
     },
   },
 };

@@ -1,5 +1,5 @@
-import type { BubbleColor, ChallengeDefinition, LevelDefinition } from '../types/game';
-import { findFloatingBubbles, parseLevelLayout } from '../engine/hexGrid';
+import type { BubbleColor, ChallengeDefinition, LevelDefinition, LevelGoal } from '../types/game';
+import rawLevels from './levels.json';
 
 const WORLD_1_NAMES: Array<[string, string]> = [
   ['First Orbit', 'İlk Yörünge'],
@@ -116,283 +116,45 @@ const WORLD_5_NAMES: Array<[string, string]> = [
   ['Infinite Singularity', 'Sonsuz Tekillik'],
 ];
 
-const ALL_COLORS: BubbleColor[] = ['ruby', 'cyan', 'emerald', 'amber', 'violet', 'pearl'];
-const COLOR_CODES: Record<BubbleColor, string> = {
-  ruby: 'R',
-  cyan: 'C',
-  emerald: 'E',
-  amber: 'A',
-  violet: 'V',
-  pearl: 'P',
+/** scripts/build-levels.ts üretir: [amaç, atış, renkler, yıldız eşikleri, bekçi canı, satırlar] */
+type RawLevel = [string, number, string, number[], number, string];
+const COLOR_OF: Record<string, BubbleColor> = {
+  R: 'ruby',
+  C: 'cyan',
+  E: 'emerald',
+  A: 'amber',
+  V: 'violet',
+  P: 'pearl',
+};
+const GOALS: Record<string, LevelGoal> = { c: 'clear', s: 'cores', b: 'boss' };
+const NAMES = [WORLD_1_NAMES, WORLD_2_NAMES, WORLD_3_NAMES, WORLD_4_NAMES, WORLD_5_NAMES];
+const HINTS: Record<number, [string, string]> = {
+  1: ['Match 3 or more of the same color!', 'Aynı renkten 3 veya daha fazlasını eşleştir!'],
+  2: ['Bounce shots off the walls to reach hidden spots.', 'Gizli köşelere ulaşmak için duvardan sektir.'],
+  3: ['Free the star cores: pop what holds them up!', 'Yıldız çekirdeklerini kurtar: onları tutan topları patlat!'],
+  20: ['The guardian spins after every shot. Pop bubbles touching it!', 'Bekçi her atışta döner. Ona değen topları patlat!'],
+  21: ['Crystal armor takes two hits.', 'Kristal zırh iki vuruşta kırılır.'],
+  41: ['Meteors never match. Cut them loose!', 'Meteorlar eşleşmez. Tutunduğu yeri kes, düşsün!'],
+  61: ['Pop a neighbor to melt the ice.', 'Buzu eritmek için yanındaki topu patlat.'],
+  81: ['Shifting orbs change color after every shot.', 'Değişken toplar her atıştan sonra renk değiştirir.'],
 };
 
-function seededPick<T>(arr: T[], seed: number): T {
-  const idx = Math.abs(Math.floor(Math.sin(seed * 9301 + 49297) * 233280)) % arr.length;
-  return arr[idx];
-}
-
-type PatternKind =
-  | 'arch'
-  | 'diamond'
-  | 'pillars'
-  | 'chevron'
-  | 'honeycomb'
-  | 'fortress'
-  | 'bowtie'
-  | 'crown';
-
-function generateLevelLayout(levelNum: number, worldId: number): {
-  layout: string[];
-  colors: BubbleColor[];
-  shots: number;
-} {
-  const indexInWorld = (levelNum - 1) % 20;
-  const colorCount =
-    levelNum <= 4 ? 3 : levelNum <= 16 ? 4 : levelNum <= 38 ? 5 : 6;
-
-  // Rotate starting color offset per level so each level feels distinct
-  const colors: BubbleColor[] = [];
-  for (let i = 0; i < colorCount; i++) {
-    colors.push(ALL_COLORS[(i + Math.floor(levelNum / 3)) % ALL_COLORS.length]);
-  }
-
-  const patterns: PatternKind[] = [
-    'arch',
-    'diamond',
-    'pillars',
-    'chevron',
-    'honeycomb',
-    'fortress',
-    'bowtie',
-    'crown',
-  ];
-  const pattern = patterns[(levelNum - 1) % patterns.length];
-  const maxRowsCap = worldId <= 3 ? 10 : worldId === 4 ? 11 : 12;
-  const numRows = Math.min(maxRowsCap, 5 + Math.floor(indexInWorld / 4) + (worldId - 1));
-
-  const layout: string[] = [];
-  let bubbleCount = 0;
-
-  for (let r = 0; r < numRows; r++) {
-    const maxCols = r % 2 === 0 ? 11 : 10;
-    let rowStr = '';
-
-    for (let c = 0; c < maxCols; c++) {
-      const center = (maxCols - 1) / 2;
-      const distCenter = Math.abs(c - center);
-      let active = true;
-
-      if (pattern === 'arch') {
-        active = r < 2 || distCenter >= 2.2 - r * 0.15;
-      } else if (pattern === 'diamond') {
-        active = distCenter <= 1.5 + Math.min(r, numRows - 1 - r) * 1.1;
-      } else if (pattern === 'pillars') {
-        active = c % 4 !== 2 || r === 0;
-      } else if (pattern === 'chevron') {
-        active = Math.abs(distCenter - r * 0.65) <= 2.3 || r === 0;
-      } else if (pattern === 'honeycomb') {
-        active = !(r >= 2 && r <= numRows - 2 && (c + r) % 4 === 0);
-      } else if (pattern === 'fortress') {
-        active = r <= 1 || distCenter >= 1.5 || r === numRows - 1;
-      } else if (pattern === 'bowtie') {
-        active = distCenter >= Math.max(0, 2.5 - Math.abs(r - numRows / 2));
-      } else if (pattern === 'crown') {
-        active = r === 0 || (c % 2 === 0 && r < numRows - 1) || r === numRows - 1;
-      }
-
-      if (!active) {
-        rowStr += '.';
-        continue;
-      }
-
-      // World 1-3: generous 2x2 bands; World 4-5: tighter interleaved tactical clusters
-      const bandSeed =
-        worldId <= 3
-          ? levelNum * 31 + Math.floor(r / 2) * 7 + Math.floor(c / 2) * 13
-          : worldId === 4
-            ? levelNum * 37 + Math.floor(r / 2) * 11 + Math.floor((c + (r % 2)) / 2) * 17
-            : levelNum * 43 + r * 9 + Math.floor((c + r) / 2) * 19;
-      const colChoice = seededPick(colors, bandSeed);
-      let ch = COLOR_CODES[colChoice];
-
-      // World 2+ escalates Crystal armored bubbles (lowercase)
-      const crystalMod = worldId === 2 ? 7 : worldId === 3 ? 6 : worldId === 4 ? 5 : 4;
-      const minCrystalRow = worldId >= 5 ? 1 : 2;
-      if (
-        worldId >= 2 &&
-        r >= minCrystalRow &&
-        r <= numRows - 2 &&
-        (c + r * (worldId >= 4 ? 2 : 1) + levelNum) % crystalMod === 0
-      ) {
-        ch = ch.toLowerCase();
-      }
-
-      // World 3+ introduces escalating Stone meteor formations (never sealing row 0)
-      if (worldId === 3) {
-        if (
-          r >= 2 &&
-          r < numRows - 1 &&
-          (c === 2 || c === maxCols - 3) &&
-          (r + levelNum) % 3 === 0
-        ) {
-          ch = 'S';
-        }
-      } else if (worldId === 4) {
-        if (
-          r >= 2 &&
-          r < numRows - 1 &&
-          ((c === 2 || c === maxCols - 3) && (r + levelNum) % 3 === 0 ||
-            (r === Math.floor(numRows / 2) && (c === 4 || c === maxCols - 5) && levelNum % 2 === 0))
-        ) {
-          ch = 'S';
-        }
-      } else if (worldId === 5) {
-        if (
-          r >= 2 &&
-          r < numRows - 1 &&
-          (((c === 1 || c === maxCols - 2) && (r + levelNum) % 3 === 1) ||
-            ((c === 3 || c === maxCols - 4) && (r + levelNum) % 3 === 0))
-        ) {
-          ch = 'S';
-        }
-      }
-
-      // Sprinkle occasional board Nova/Lightning bonus orbs in mid-game levels
-      if (
-        levelNum >= 6 &&
-        r === Math.floor(numRows / 2) &&
-        c === Math.floor(maxCols / 2) &&
-        levelNum % 4 === 0
-      ) {
-        ch = levelNum % 8 === 0 ? 'L' : 'N';
-      }
-
-      rowStr += ch;
-      if (ch !== 'S') bubbleCount++;
-    }
-    layout.push(rowStr);
-  }
-
-  // Prune any unanchored floating cells so levels always start structurally connected
-  const parsed = parseLevelLayout(layout);
-  const floating = findFloatingBubbles(parsed);
-  if (floating.length > 0) {
-    const gridChars = layout.map((row) => row.split(''));
-    for (const f of floating) {
-      if (gridChars[f.row]?.[f.col] && gridChars[f.row][f.col] !== '.') {
-        if (gridChars[f.row][f.col] !== 'S') bubbleCount--;
-        gridChars[f.row][f.col] = '.';
-      }
-    }
-    for (let r = 0; r < layout.length; r++) {
-      layout[r] = gridChars[r].join('');
-    }
-  }
-
-  // Scale shot budget proportionally tighter as Worlds advance (while keeping levels fair & solvable)
-  const worldShotMultiplier = [0.49, 0.45, 0.41, 0.37, 0.34][worldId - 1] ?? 0.38;
-  const baseBuffer = Math.max(7, 11 - worldId);
-  const shots = Math.max(
-    16,
-    Math.min(40, Math.round(bubbleCount * worldShotMultiplier) + baseBuffer),
-  );
-
-  return { layout, colors, shots };
-}
-
-export const CAMPAIGN_LEVELS: LevelDefinition[] = Array.from({ length: 100 }, (_, idx) => {
-  const id = idx + 1;
-  const worldId = Math.min(5, Math.ceil(id / 20));
-  const worldIdx = (id - 1) % 20;
-  const [name, nameTr] =
-    worldId === 1
-      ? WORLD_1_NAMES[worldIdx]
-      : worldId === 2
-        ? WORLD_2_NAMES[worldIdx]
-        : worldId === 3
-          ? WORLD_3_NAMES[worldIdx]
-          : worldId === 4
-            ? WORLD_4_NAMES[worldIdx]
-            : WORLD_5_NAMES[worldIdx];
-
-  const { layout, colors, shots } = generateLevelLayout(id, worldId);
-
-  // Handcrafted welcoming opening levels 1 & 2
-  if (id === 1) {
-    return {
-      id: 1,
-      worldId: 1,
-      name,
-      nameTr,
-      shots: 22,
-      colors: ['ruby', 'cyan', 'emerald'],
-      starThresholds: [600, 1300, 2100],
-      hint: 'Aim at matching groups of 3+ and drop hanging clusters for big bonus cascades!',
-      hintTr: '3+ aynı rengi eşleştir ve sarkan kümeleri düşürerek ekstra puan kazan!',
-      layout: [
-        'RRR.CCC.EEE',
-        'RR.CCC.EEE',
-        '.CCC.EEE.RR',
-        '..EE.RRR.CC',
-      ],
-    };
-  }
-
-  if (id === 2) {
-    return {
-      id: 2,
-      worldId: 1,
-      name,
-      nameTr,
-      shots: 24,
-      colors: ['ruby', 'cyan', 'emerald', 'amber'],
-      starThresholds: [900, 1800, 2700],
-      hint: 'Bounce shots off the side walls to reach behind corners.',
-      hintTr: 'Köşelerin arkasına ulaşmak için yan duvarlardan sektirme atışları yap.',
-      layout: [
-        'AAA.RRR.CCC',
-        'AA.RRR.CCC',
-        'EEE.AAA.RR',
-        '.CC.EEE.AA',
-        '..R.CCC.EE',
-      ],
-    };
-  }
-
-  const baseScore = 850 + id * 52;
+export const CAMPAIGN_LEVELS: LevelDefinition[] = (rawLevels as RawLevel[]).map((l, i) => {
+  const id = i + 1;
+  const [name, nameTr] = NAMES[Math.floor(i / 20)][i % 20];
   return {
     id,
-    worldId,
+    worldId: Math.ceil(id / 20),
     name,
     nameTr,
-    shots,
-    colors,
-    starThresholds: [
-      baseScore,
-      Math.round(baseScore * 1.75),
-      Math.round(baseScore * 2.55),
-    ],
-    hint:
-      id === 21
-        ? 'Crystal bubbles require two hits—crack them first or shatter with a Power-Up!'
-        : id === 41
-          ? 'Stone meteors block matches! Cut the clusters holding them up or blast them with Nova.'
-          : id === 61
-            ? 'Welcome to Cryo Nebula! Armored clusters thicken and shot margins tighten—chain cascades.'
-            : id === 81
-              ? 'Quantum Singularity: Dual stone chokes guard all 6 prism colors. Bank shots & Power-Ups are key!'
-              : undefined,
-    hintTr:
-      id === 21
-        ? 'Kristal baloncuklar iki vuruş gerektirir—önce çatlat veya Güçlendirici ile kır!'
-        : id === 41
-          ? 'Taş meteorlar eşleşmeyi engeller! Onları tutan kümeleri kes veya Nova ile patlat.'
-          : id === 61
-            ? 'Kriyo Nebula’ya hoş geldin! Zırhlı kümeler yoğunlaşır—üstten bağlantıları keserek şelale başlat.'
-            : id === 81
-              ? 'Kuantum Tekillik: Çift taş bariyer tüm 6 rengi korur. Duvar sektirmeleri ve Güçlendiriciler şart!'
-              : undefined,
-    layout,
+    goal: GOALS[l[0]],
+    shots: l[1],
+    colors: [...l[2]].map((c) => COLOR_OF[c]),
+    starThresholds: l[3] as [number, number, number],
+    bossHp: l[4] || undefined,
+    layout: l[5].split('/'),
+    hint: HINTS[id]?.[0],
+    hintTr: HINTS[id]?.[1],
   };
 });
 

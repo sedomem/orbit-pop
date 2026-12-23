@@ -7,7 +7,18 @@ export type SpecialBubbleType =
   | 'lightning'
   | 'fireball'
   | 'crystal'
-  | 'stone';
+  | 'stone'
+  /** Yıldız çekirdeği: düşürülünce kurtarılır */
+  | 'core'
+  /** Buz: komşusu patlayınca çözülür */
+  | 'ice'
+  /** Her atıştan sonra renk değiştirir */
+  | 'shift'
+  /** Dünya bekçisinin gövdesi (7 hücre) */
+  | 'boss';
+
+/** clear: tahtayı temizle · cores: çekirdekleri kurtar · boss: bekçiyi yen */
+export type LevelGoal = 'clear' | 'cores' | 'boss';
 
 export type PowerUpId =
   | 'switch'
@@ -57,6 +68,11 @@ export interface GridCell {
   spawnAnim?: number;
   /** Hit flash timer (seconds) */
   flashTimer?: number;
+  /** Yay fiziği: hücre merkezinden sapma ve hız */
+  ox?: number;
+  oy?: number;
+  vx?: number;
+  vy?: number;
 }
 
 export type BubbleGrid = (GridCell | null)[][];
@@ -75,7 +91,6 @@ export interface WorldDefinition {
   subtitleTr: string;
   accentHex: string;
   secondaryHex: string;
-  backdropUrl: string;
   levelRange: [number, number];
 }
 
@@ -87,9 +102,10 @@ export interface LevelDefinition {
   shots: number;
   colors: BubbleColor[];
   starThresholds: [number, number, number];
-  /** Row strings: '.' empty, R=ruby, C=cyan, E=emerald, A=amber, V=violet, P=pearl,
-   *  lowercase r/c/e/a/v/p = Crystal armored (2-hit), S = Stone blocker,
-   *  N = Nova Bomb on board, L = Lightning on board */
+  goal: LevelGoal;
+  bossHp?: number;
+  /** '.' boş · R C E A V P renkler · küçük harf = kristal zırh (2 vuruş) · 1-6 = buzlu renk ·
+   *  S taş · N nova · L yıldırım · * yıldız çekirdeği · ? renk değiştiren · B bekçi merkezi */
   layout: string[];
   hint?: string;
   hintTr?: string;
@@ -207,6 +223,10 @@ export interface HudSnapshot {
   currentBubble: { color: BubbleColor; special: SpecialBubbleType };
   nextBubble: { color: BubbleColor; special: SpecialBubbleType };
   activePrecision: boolean;
+  goal: LevelGoal;
+  goalLeft: number;
+  goalTotal: number;
+  charge: number;
   canSwap: boolean;
 }
 
@@ -226,6 +246,7 @@ export interface RunOutcome {
   shotsUsed: number;
   shotsBonus: number;
   bubblesPopped: number;
+  bubblesDropped: number;
   accuracyPercent: number;
   leveledUp: boolean;
   newPlayerLevel: number;

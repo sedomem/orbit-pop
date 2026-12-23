@@ -50,7 +50,7 @@ class NativeBridge {
     if (!this.isNative()) return;
     void StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
     if (this.getPlatform() === 'android') {
-      void StatusBar.setBackgroundColor({ color: '#070B19' }).catch(() => {});
+      void StatusBar.setBackgroundColor({ color: '#0B0630' }).catch(() => {});
     }
   }
 

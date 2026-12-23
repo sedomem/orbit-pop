@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  countSpecial,
   countTargetBubbles,
   findBestSnapCell,
   findColorMatchCluster,
@@ -9,6 +10,7 @@ import {
   hexToPixel,
   parseLevelLayout,
 } from './hexGrid';
+import { runBossTurn } from './boss';
 import { computeTrajectory, pointerToAimAngle } from './trajectory';
 import {
   applyXpGain,
@@ -150,4 +152,50 @@ test('findBestSnapCell always picks an unoccupied cell attached to ceiling or ne
   const snap = findBestSnapCell(p.x, p.y, grid);
   assert.deepEqual(snap, { row: 1, col: 4 });
   assert.equal(findColorMatchCluster(grid, 0, 0, 'ruby').length, 11);
+});
+
+test('buz: komşusu patlayınca çözülür, tek başına eşleşmez', () => {
+  const grid = parseLevelLayout(['RR2........']);
+  assert.equal(grid[0][2]?.special, 'ice');
+  const p = hexToPixel(1, 1);
+  const res = resolveShotOnGrid(grid, p.x, p.y, 'ruby', 'normal', 0);
+  assert.equal(res.poppedCells.length, 3);
+  assert.equal(res.thawedCells.length, 1);
+  assert.equal(grid[0][2]?.special, 'normal');
+});
+
+test('yıldız çekirdeği yalnızca bağlantısı kopunca kurtulur', () => {
+  const grid = parseLevelLayout(['RR.........', '*..........']);
+  assert.equal(countSpecial(grid, 'core'), 1);
+  const p = hexToPixel(1, 1);
+  const res = resolveShotOnGrid(grid, p.x, p.y, 'ruby', 'normal', 0);
+  assert.ok(res.droppedCells.some((c) => c.special === 'core'));
+  assert.equal(countSpecial(grid, 'core'), 0);
+});
+
+test('bekçi: dönüş altı adımda başa gelir ve top kaybettirmez', () => {
+  const lvl = CAMPAIGN_LEVELS[19];
+  const grid = parseLevelLayout(lvl.layout);
+  const row = lvl.layout.findIndex((r) => r.includes('B'));
+  const boss = { row, col: lvl.layout[row].indexOf('B') };
+  const snapshot = () => grid.map((r) => r.map((c) => (c ? c.color + c.special : '.')).join()).join('|');
+  const before = snapshot();
+  for (let i = 0; i < 6; i++) assert.equal(runBossTurn(grid, boss, false, lvl.colors).length, 0);
+  assert.equal(snapshot(), before);
+  // Boşluk açılınca saldırı yeni top getirir
+  for (const r of grid) for (const c of r) if (c && c.special !== 'boss' && c.row > boss.row + 1) r[c.col] = null;
+  const count = () => grid.flat().filter(Boolean).length;
+  const left = count();
+  runBossTurn(grid, boss, true, lvl.colors);
+  assert.equal(count(), left + 4);
+});
+
+test('her bölümün hedefi yerinde: 5 bekçi, çekirdek bölümleri çekirdekli', () => {
+  assert.deepEqual(CAMPAIGN_LEVELS.filter((l) => l.goal === 'boss').map((l) => l.id), [20, 40, 60, 80, 100]);
+  for (const l of CAMPAIGN_LEVELS) {
+    const grid = parseLevelLayout(l.layout);
+    if (l.goal === 'cores') assert.ok(countSpecial(grid, 'core') >= 3, `Bölüm ${l.id}`);
+    if (l.goal === 'boss') assert.ok((l.bossHp ?? 0) > 0);
+    assert.ok(l.layout.length <= BOARD_CONFIG.maxRows - 10, `Bölüm ${l.id} çok uzun`);
+  }
 });

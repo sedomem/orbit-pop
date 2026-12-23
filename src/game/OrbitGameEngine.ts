@@ -1,118 +1,100 @@
-import { BOARD_CONFIG, BUBBLE_PALETTE, WORLDS } from '../config/constants';
+import { BOARD_CONFIG, BOSS_ATTACK_EVERY, BUBBLE_PALETTE, WORLDS } from '../config/constants';
 import {
+  countSpecial,
   countTargetBubbles,
+  findColorMatchCluster,
   findFloatingBubbles,
   getAvailableColorsOnBoard,
-  getMaxColsForRow,
+  getLowestBubbleBottomY,
+  hexDistance,
   hexToPixel,
+  hitCellAt,
+  isInert,
   parseLevelLayout,
+  type GridCoord,
 } from '../engine/hexGrid';
-import { calculateMatchScore, calculateStars, resolveShotOnGrid } from '../engine/rules';
-import { computeTrajectory, pointerToAimAngle } from '../engine/trajectory';
+import { runBossTurn } from '../engine/boss';
+import { calculateMatchScore, calculateStars, resolveShotOnGrid, type ShotResolution } from '../engine/rules';
+import { computeTrajectory, pointerToAimAngle, type TrajectoryResult } from '../engine/trajectory';
 import { soundEngine } from '../audio/SoundEngine';
 import { nativeBridge } from '../platform/nativeBridge';
+import { t as tr } from '../i18n/translations';
 import type {
   BubbleColor,
   BubbleGrid,
   BubbleStyleId,
   GameMode,
+  GridCell,
   HudSnapshot,
+  LanguageCode,
   LauncherSkinId,
+  LevelGoal,
   PowerUpId,
   RunOutcome,
   SpecialBubbleType,
 } from '../types/game';
-import { BubbleRenderer } from './BubbleRenderer';
+import type { SceneSignal } from '../components/Backdrop';
+import { img, preloadGameArt } from './art';
+import { Painter } from './Painter';
+import { Particles } from './Particles';
 
-interface ActiveProjectile {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
+const { radius: R, width: W, leftPadding: PAD, launcherX: LX, topMargin } = BOARD_CONFIG;
+const HIT_SQ = (R * 1.88) ** 2;
+/** Fırlatıcı ile en alttaki top arasında korunan boşluk */
+const GAP = 235;
+const CHARGE_NEEDED = 42;
+
+interface Orb {
   color: BubbleColor;
   special: SpecialBubbleType;
-  pierceCount: number;
 }
-
-interface FallingBubble {
+interface Projectile extends Orb {
   x: number;
   y: number;
   vx: number;
   vy: number;
-  rot: number;
-  vRot: number;
-  color: BubbleColor;
-  special: SpecialBubbleType;
-  hp: number;
+  pierced: number;
 }
-
-interface Particle {
-  active: boolean;
+interface Falling {
   x: number;
   y: number;
   vx: number;
   vy: number;
-  size: number;
-  life: number;
-  maxLife: number;
-  color: string;
-  kind: 'orb' | 'spark' | 'shard';
-  rot: number;
+  cell: GridCell;
+  delay: number;
+  bounced: boolean;
 }
-
-interface ImpactFlash {
+interface Popping {
   x: number;
   y: number;
-  radius: number;
-  life: number;
-  maxLife: number;
-  color: string;
+  cell: GridCell;
+  delay: number;
+  note: number;
 }
-
-interface WallPulse {
-  side: 'left' | 'right';
-  y: number;
-  life: number;
-  maxLife: number;
-  color: string;
-}
-
-interface ShockwaveRing {
+interface Ring {
   x: number;
   y: number;
-  radius: number;
-  maxRadius: number;
+  r: number;
+  t: number;
   life: number;
-  maxLife: number;
   color: string;
+  w: number;
 }
-
-interface LightningBolt {
-  y: number;
-  life: number;
-  maxLife: number;
-}
-
-interface FloatingText {
+interface Label {
   x: number;
   y: number;
-  vy: number;
   text: string;
   color: string;
-  scale: number;
+  size: number;
+  t: number;
   life: number;
-  maxLife: number;
+  /** true: ekran sabit, büyük duyuru */
+  banner: boolean;
 }
 
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onRunFinished: (outcome: Omit<RunOutcome, 'leveledUp' | 'newPlayerLevel' | 'bestScore'>) => void;
-  onTelemetryUpdate?: (data: {
-    aimAngle: number;
-    shotFired?: boolean;
-    impactWeight?: number;
-    combo: number;
-  }) => void;
 }
 
 export interface LevelStartConfig {
@@ -128,1414 +110,1286 @@ export interface LevelStartConfig {
   bestScore: number;
   layout: string[];
   rewardCoins: number;
+  goal: LevelGoal;
+  bossHp?: number;
 }
 
-const PARTICLE_POOL_SIZE = 280;
+const main = (c: BubbleColor) => BUBBLE_PALETTE[c].main;
+const hot = (c: BubbleColor) => BUBBLE_PALETTE[c].highlight;
+const specialGlow: Partial<Record<SpecialBubbleType, string>> = {
+  fireball: '#FF8A1E',
+  prism: '#E879F9',
+  nova: '#FF4D2E',
+  lightning: '#FFD21E',
+  core: '#FFD21E',
+};
+const glowOf = (o: Orb) => specialGlow[o.special] ?? main(o.color);
+const easeOut = (t: number) => 1 - (1 - t) ** 3;
+const backOut = (t: number) => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2;
 
 export class OrbitGameEngine {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
-  private renderer = new BubbleRenderer();
-  private callbacks: EngineCallbacks;
-
-  private rafId: number | null = null;
-  private lastTimestamp = 0;
-  private elapsedSec = 0;
+  private readonly painter = new Painter();
+  private readonly fx = new Particles();
+  private raf: number | null = null;
+  private last = 0;
+  private time = 0;
   private paused = false;
-  private dirtyPausedRender = true;
-  private gridVersion = 0;
-  private cachedTrajectory: {
-    aimAngle: number;
-    maxBounces: number;
-    gridVersion: number;
-    result: ReturnType<typeof computeTrajectory>;
-  } | null = null;
+  private dirty = true;
+  private quality = 2.6;
+  private slowFrames = 0;
+  private haptics = true;
+  private lang: LanguageCode = 'en';
 
-  // Config & visuals
-  private launcherSkin: LauncherSkinId = 'apex_pulse';
-  private bubbleStyle: BubbleStyleId = 'cosmic_gloss';
-  private colorblindSymbols = false;
-  private hapticsEnabled = true;
+  // Görünüm: tahta birimi cinsinden tuval yüksekliği ve HUD payları
+  private viewH = 956;
+  private topInset = 90;
+  private bottomInset = 74;
+  private cam = 0;
+  private intro = 0;
+  private introFrom = 0;
 
-  // Level state
-  private config: LevelStartConfig | null = null;
+  private cfg: LevelStartConfig | null = null;
   private grid: BubbleGrid = [];
+  private version = 0;
   private score = 0;
-  private shotsRemaining = 0;
+  private shotsLeft = 0;
   private shotsUsed = 0;
   private combo = 0;
   private maxCombo = 0;
-  private bubblesPoppedTotal = 0;
-  private hitsConnected = 0;
-  private extraShotAdUsed = false;
+  private popped = 0;
+  private dropped = 0;
+  private hits = 0;
+  private charge = 0;
+  private coresTotal = 0;
+  private bossHp = 0;
+  private bossMax = 0;
+  private bossCell: GridCoord | null = null;
+  private bossHurt = 0;
+  private spin = 0;
+  private adUsed = false;
 
-  // Queue & Aiming
-  private aimAngle = Math.PI / 2;
-  private isPointerDown = false;
-  private currentBubble: { color: BubbleColor; special: SpecialBubbleType } = {
-    color: 'cyan',
-    special: 'normal',
-  };
-  private nextBubble: { color: BubbleColor; special: SpecialBubbleType } = {
-    color: 'ruby',
-    special: 'normal',
-  };
-  private activePrecision = false;
+  private aim = Math.PI / 2;
+  private down = false;
+  private current: Orb = { color: 'cyan', special: 'normal' };
+  private next: Orb = { color: 'ruby', special: 'normal' };
+  private precision = false;
+  private path: { key: string; res: TrajectoryResult; match: GridCoord[] } | null = null;
 
-  // Active simulation objects
-  private projectile: ActiveProjectile | null = null;
-  private fallingBubbles: FallingBubble[] = [];
-  private shockwaves: ShockwaveRing[] = [];
-  private flashes: ImpactFlash[] = [];
-  private wallPulses: WallPulse[] = [];
-  private bolts: LightningBolt[] = [];
-  private floatingTexts: FloatingText[] = [];
-  private particles: Particle[] = Array.from({ length: PARTICLE_POOL_SIZE }, () => ({
-    active: false,
-    x: 0,
-    y: 0,
-    vx: 0,
-    vy: 0,
-    size: 3,
-    life: 0,
-    maxLife: 1,
-    color: '#FFFFFF',
-    kind: 'orb',
-    rot: 0,
-  }));
-  private particleCursor = 0;
+  private shot: Projectile | null = null;
+  private falling: Falling[] = [];
+  private popping: Popping[] = [];
+  private rings: Ring[] = [];
+  private labels: Label[] = [];
+  private bolts: Array<{ y: number; t: number }> = [];
+  private walls: Array<{ x: number; y: number; t: number; color: string }> = [];
+  private flashes: Array<{ x: number; y: number; r: number; t: number; life: number; color: string }> = [];
 
-  // Game feel & transitions
-  private hitstopTimer = 0;
+  private hitstop = 0;
+  private slowmo = 0;
   private trauma = 0;
-  private launcherRecoil = 0;
-  private swapAnimTimer = 0;
-  private endSequence: {
-    active: boolean;
-    victory: boolean;
-    timer: number;
-    shotsLeftToPop: number;
-    popInterval: number;
-  } | null = null;
+  private recoil = 0;
+  private reload = 0;
+  private swapT = 0;
+  private ending: { victory: boolean; timer: number; bonus: number; step: number } | null = null;
 
-  constructor(callbacks: EngineCallbacks) {
-    this.callbacks = callbacks;
-  }
+  constructor(
+    private cb: EngineCallbacks,
+    private signal: SceneSignal,
+  ) {}
 
-  public attachCanvas(canvas: HTMLCanvasElement): void {
+  // ───────────── yaşam döngüsü ─────────────
+  attachCanvas(canvas: HTMLCanvasElement): void {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.resizeCanvas();
-    if (this.rafId === null) {
-      this.lastTimestamp = performance.now();
-      this.rafId = requestAnimationFrame(this.loop);
+    if (this.raf === null) {
+      this.last = performance.now();
+      this.raf = requestAnimationFrame(this.loop);
     }
   }
 
-  public detachCanvas(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    this.canvas = null;
-    this.ctx = null;
+  detachCanvas(): void {
+    if (this.raf !== null) cancelAnimationFrame(this.raf);
+    this.raf = null;
+    this.canvas = this.ctx = null;
   }
 
-  public resizeCanvas(): void {
-    if (!this.canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.canvas.width = BOARD_CONFIG.width * dpr;
-    this.canvas.height = BOARD_CONFIG.height * dpr;
-    this.dirtyPausedRender = true;
+  resizeCanvas(): void {
+    const c = this.canvas;
+    if (!c) return;
+    const cssW = Math.max(1, c.clientWidth);
+    const cssH = Math.max(1, c.clientHeight);
+    this.viewH = (cssH / cssW) * W;
+    const px = Math.min(window.devicePixelRatio || 1, this.quality) * cssW;
+    c.width = Math.round(px);
+    c.height = Math.round((px * cssH) / cssW);
+    this.path = null;
+    this.dirty = true;
   }
 
-  public updateVisualSettings(opts: {
+  /** HUD ve alt çubuğun piksel yükseklikleri */
+  setInsets(topPx: number, bottomPx: number): void {
+    const k = W / Math.max(1, this.canvas?.clientWidth ?? W);
+    this.topInset = topPx * k;
+    this.bottomInset = bottomPx * k;
+    this.path = null;
+    this.dirty = true;
+  }
+
+  updateVisualSettings(o: {
     launcherSkin: LauncherSkinId;
     bubbleStyle: BubbleStyleId;
     colorblindSymbols: boolean;
     hapticsEnabled: boolean;
+    language: LanguageCode;
   }): void {
-    if (
-      this.bubbleStyle !== opts.bubbleStyle ||
-      this.colorblindSymbols !== opts.colorblindSymbols
-    ) {
-      this.renderer.clearCache();
-    }
-    this.launcherSkin = opts.launcherSkin;
-    this.bubbleStyle = opts.bubbleStyle;
-    this.colorblindSymbols = opts.colorblindSymbols;
-    this.hapticsEnabled = opts.hapticsEnabled;
-    this.dirtyPausedRender = true;
+    this.painter.skin = o.launcherSkin;
+    this.painter.style = o.bubbleStyle;
+    this.painter.symbols = o.colorblindSymbols;
+    this.haptics = o.hapticsEnabled;
+    this.lang = o.language;
+    preloadGameArt(this.cfg?.worldId ?? 1, o.bubbleStyle);
+    this.dirty = true;
   }
 
-  public setPaused(paused: boolean): void {
-    this.paused = paused;
-    this.dirtyPausedRender = true;
-    if (paused) {
-      this.isPointerDown = false;
-    }
+  setPaused(p: boolean): void {
+    this.paused = p;
+    this.dirty = true;
+    if (p) this.down = false;
   }
 
-  public startLevel(cfg: LevelStartConfig): void {
-    this.config = cfg;
-    this.grid = parseLevelLayout(cfg.layout);
-    this.gridVersion++;
-    this.cachedTrajectory = null;
-    this.dirtyPausedRender = true;
-    this.score = 0;
-    this.shotsRemaining = cfg.shots;
-    this.shotsUsed = 0;
-    this.combo = 0;
-    this.maxCombo = 0;
-    this.bubblesPoppedTotal = 0;
-    this.hitsConnected = 0;
-    this.extraShotAdUsed = false;
-
-    this.aimAngle = Math.PI / 2;
-    this.isPointerDown = false;
-    this.activePrecision = false;
-    this.projectile = null;
-    this.fallingBubbles = [];
-    this.shockwaves = [];
-    this.flashes = [];
-    this.wallPulses = [];
-    this.bolts = [];
-    this.floatingTexts = [];
-    this.endSequence = null;
-    this.hitstopTimer = 0;
-    this.trauma = 0;
-    this.launcherRecoil = 0;
-    this.swapAnimTimer = 0;
-    for (const p of this.particles) p.active = false;
-    this.callbacks.onTelemetryUpdate?.({
-      aimAngle: this.aimAngle,
-      combo: 0,
+  startLevel(cfg: LevelStartConfig): void {
+    this.cfg = cfg;
+    preloadGameArt(cfg.worldId, this.painter.style);
+    this.grid = parseLevelLayout(cfg.layout, cfg.colors);
+    this.version++;
+    this.score = this.shotsUsed = this.combo = this.maxCombo = this.popped = this.dropped = this.hits = 0;
+    this.charge = 0;
+    this.shotsLeft = cfg.shots;
+    this.coresTotal = countSpecial(this.grid, 'core');
+    this.bossMax = this.bossHp = cfg.bossHp ?? 0;
+    this.bossCell = null;
+    cfg.layout.forEach((row, r) => {
+      const c = row.indexOf('B');
+      if (c >= 0) this.bossCell = { row: r, col: c };
     });
-
-    this.currentBubble = { color: this.pickAvailableColor(), special: 'normal' };
-    this.nextBubble = { color: this.pickAvailableColor(), special: 'normal' };
+    this.bossHurt = this.spin = 0;
+    this.adUsed = false;
+    this.aim = Math.PI / 2;
+    this.down = this.precision = false;
+    this.shot = this.path = this.ending = null;
+    this.falling = [];
+    this.popping = [];
+    this.rings = [];
+    this.labels = [];
+    this.bolts = [];
+    this.walls = [];
+    this.flashes = [];
+    this.signal.waves.length = 0;
+    this.fx.clear();
+    this.hitstop = this.slowmo = this.trauma = this.recoil = this.swapT = 0;
+    this.current = { color: this.pick(), special: 'normal' };
+    this.next = { color: this.pick(), special: 'normal' };
     this.paused = false;
-
-    this.emitHud();
-  }
-
-  public grantExtraShots(amount: number): void {
-    if (!this.config) return;
-    this.shotsRemaining += amount;
-    this.extraShotAdUsed = true;
-    this.endSequence = null;
-    this.paused = false;
-    this.spawnFloatingText(
-      BOARD_CONFIG.launcherX,
-      BOARD_CONFIG.launcherY - 56,
-      `+${amount} SHOTS!`,
-      '#34D399',
-      1.25,
-    );
-    soundEngine.playPowerUp();
-    this.emitHud();
-  }
-
-  public swapBubbles(): void {
-    if (this.paused || this.projectile || this.endSequence?.active) return;
-    if (this.currentBubble.special !== 'normal' && this.nextBubble.special !== 'normal') return;
-    const tmp = this.currentBubble;
-    this.currentBubble = this.nextBubble;
-    this.nextBubble = tmp;
-    this.swapAnimTimer = 0.18;
-    soundEngine.playClick();
-    this.emitHud();
-  }
-
-  public activatePowerUp(powerUp: Exclude<PowerUpId, 'switch'>): boolean {
-    if (this.paused || this.projectile || this.endSequence?.active || !this.config) return false;
-    if (powerUp === 'precision') {
-      if (this.activePrecision) return false;
-      this.activePrecision = true;
-      soundEngine.playPowerUp();
-      this.spawnFloatingText(
-        BOARD_CONFIG.launcherX,
-        BOARD_CONFIG.launcherY - 62,
-        'PRECISION SIGHT',
-        '#38BDF8',
-        1.05,
-      );
-      this.emitHud();
-      return true;
+    // Giriş: tavandan oyun alanına süzülen kamera
+    this.cam = this.camGoal();
+    this.introFrom = Math.min(0, this.cam - 60) - (this.cam > 40 ? 0 : 130);
+    this.intro = this.cam > 40 ? 1.5 : 0.8;
+    if (cfg.goal !== 'clear') {
+      this.banner(tr(this.lang, cfg.goal === 'boss' ? 'goalBoss' : 'goalCores'), '#FFE27A', 30, 1.7);
     }
+    if (this.bossCell) soundEngine.play('boss_hit', 0.8);
+    this.emit();
+  }
 
-    if (this.currentBubble.special !== 'normal') return false;
-    this.currentBubble = {
-      color: this.currentBubble.color,
-      special: powerUp,
-    };
-    soundEngine.playPowerUp();
-    nativeBridge.triggerHaptic('medium', this.hapticsEnabled);
-    this.spawnShockwave(BOARD_CONFIG.launcherX, BOARD_CONFIG.launcherY, 55, '#FACC15');
-    this.emitHud();
+  grantExtraShots(n: number): void {
+    if (!this.cfg) return;
+    this.shotsLeft += n;
+    this.adUsed = true;
+    this.ending = null;
+    this.paused = false;
+    this.banner(`+${n} ${tr(this.lang, 'shots')}`, '#7DFFA8', 34, 1.2);
+    soundEngine.play('power');
+    this.emit();
+  }
+
+  // ───────────── girdi ─────────────
+  private get busy(): boolean {
+    return this.paused || !!this.shot || !!this.ending || !this.cfg || this.spin > 0;
+  }
+
+  swapBubbles(): void {
+    if (this.busy) return;
+    [this.current, this.next] = [this.next, this.current];
+    this.swapT = 0.22;
+    this.path = null;
+    soundEngine.play('whoosh', 0.5, 1.3);
+    this.emit();
+  }
+
+  activatePowerUp(id: Exclude<PowerUpId, 'switch'>): boolean {
+    if (this.busy) return false;
+    if (id === 'precision') {
+      if (this.precision) return false;
+      this.precision = true;
+      this.banner(tr(this.lang, 'precisionOn'), '#7CD8FF', 26, 1);
+    } else {
+      if (this.current.special !== 'normal') return false;
+      this.current = { color: this.current.color, special: id };
+      const y = this.launcherWorldY();
+      this.ring(LX, y, 90, glowOf(this.current), 5);
+      this.fx.burst('dot', LX, y, 22, 230, 9, 0.6, glowOf(this.current), 0);
+    }
+    this.path = null;
+    soundEngine.play('power');
+    nativeBridge.triggerHaptic('medium', this.haptics);
+    this.emit();
     return true;
   }
 
-  public handlePointerMove(clientX: number, clientY: number): void {
-    if (this.paused || !this.canvas || this.endSequence?.active) return;
-    const pt = this.clientToBoard(clientX, clientY);
-    this.aimAngle = pointerToAimAngle(
-      pt.x,
-      pt.y,
-      BOARD_CONFIG.launcherX,
-      BOARD_CONFIG.launcherY,
-    );
+  handlePointerMove(cx: number, cy: number): void {
+    if (this.paused || this.ending) return;
+    this.pointAt(cx, cy);
   }
 
-  public handlePointerDown(clientX: number, clientY: number, button: number): void {
+  handlePointerDown(cx: number, cy: number, button: number): void {
     soundEngine.unlock();
-    if (this.paused || !this.canvas || this.endSequence?.active) return;
-    if (button === 2) {
+    if (this.paused || this.ending) return;
+    const p = this.toView(cx, cy);
+    if (button === 2 || Math.hypot(p.x - LX, p.y - this.launcherY()) < 44 || Math.hypot(p.x - this.podX, p.y - this.podY()) < 38) {
       this.swapBubbles();
       return;
     }
-    const pt = this.clientToBoard(clientX, clientY);
-    // Allow tapping the Next Bubble orbital pod on the lower-left to swap
-    const swapDist = Math.hypot(pt.x - 134, pt.y - (BOARD_CONFIG.launcherY + 10));
-    if (swapDist <= 30) {
-      this.swapBubbles();
-      return;
-    }
-    this.isPointerDown = true;
-    this.aimAngle = pointerToAimAngle(
-      pt.x,
-      pt.y,
-      BOARD_CONFIG.launcherX,
-      BOARD_CONFIG.launcherY,
-    );
+    this.down = true;
+    this.pointAt(cx, cy);
   }
 
-  public handlePointerUp(clientX: number, clientY: number, button: number): void {
-    if (button === 2) return;
-    if (!this.isPointerDown) return;
-    this.isPointerDown = false;
-    if (this.paused || !this.canvas || this.endSequence?.active) return;
-    const pt = this.clientToBoard(clientX, clientY);
-    if (pt.y < BOARD_CONFIG.launcherY - 12) {
-      this.aimAngle = pointerToAimAngle(
-        pt.x,
-        pt.y,
-        BOARD_CONFIG.launcherX,
-        BOARD_CONFIG.launcherY,
-      );
+  handlePointerUp(cx: number, cy: number, button: number): void {
+    if (button === 2 || !this.down) return;
+    this.down = false;
+    if (this.paused || this.ending) return;
+    // Fırlatıcının altına sürüklemek atışı iptal eder
+    if (this.toView(cx, cy).y < this.launcherY() - 20) {
+      this.pointAt(cx, cy);
       this.fireShot();
     }
   }
 
-  public cancelPointer(): void {
-    this.isPointerDown = false;
+  cancelPointer(): void {
+    this.down = false;
   }
 
-  public nudgeAim(deltaRad: number): void {
-    if (this.paused || this.endSequence?.active) return;
-    const minRad = (BOARD_CONFIG.minAimAngleDeg * Math.PI) / 180;
-    const maxRad = (BOARD_CONFIG.maxAimAngleDeg * Math.PI) / 180;
-    this.aimAngle = Math.max(minRad, Math.min(maxRad, this.aimAngle + deltaRad));
+  nudgeAim(d: number): void {
+    if (this.paused || this.ending) return;
+    const k = Math.PI / 180;
+    this.aim = Math.max(BOARD_CONFIG.minAimAngleDeg * k, Math.min(BOARD_CONFIG.maxAimAngleDeg * k, this.aim + d));
   }
 
-  public fireShot(): void {
+  fireShot(): void {
     soundEngine.unlock();
-    if (
-      this.paused ||
-      !this.config ||
-      this.projectile ||
-      this.shotsRemaining <= 0 ||
-      this.endSequence?.active
-    ) {
-      return;
-    }
-
-    const speed = BOARD_CONFIG.projectileSpeed;
-    this.projectile = {
-      x: BOARD_CONFIG.launcherX + Math.cos(this.aimAngle) * 26,
-      y: BOARD_CONFIG.launcherY - Math.sin(this.aimAngle) * 26,
-      vx: Math.cos(this.aimAngle) * speed,
-      vy: -Math.sin(this.aimAngle) * speed,
-      color: this.currentBubble.color,
-      special: this.currentBubble.special,
-      pierceCount: 0,
-    };
-
-    this.shotsRemaining--;
+    if (this.busy || this.shotsLeft <= 0) return;
+    if (this.intro > 0) this.intro = 0;
+    const v = BOARD_CONFIG.projectileSpeed;
+    const c = Math.cos(this.aim);
+    const s = Math.sin(this.aim);
+    const ly = this.launcherWorldY();
+    this.shot = { ...this.current, x: LX + c * 30, y: ly - s * 30, vx: c * v, vy: -s * v, pierced: 0 };
+    this.shotsLeft--;
     this.shotsUsed++;
-    this.launcherRecoil = 1;
-    this.activePrecision = false;
-
-    // Advance queue immediately
-    this.currentBubble = this.nextBubble;
-    this.nextBubble = { color: this.pickAvailableColor(), special: 'normal' };
-
-    soundEngine.playShoot();
-    nativeBridge.triggerHaptic('light', this.hapticsEnabled);
-    this.spawnFlash(
-      BOARD_CONFIG.launcherX + Math.cos(this.aimAngle) * 32,
-      BOARD_CONFIG.launcherY - Math.sin(this.aimAngle) * 32,
-      34,
-      BUBBLE_PALETTE[this.projectile.color].highlight,
-    );
-    this.callbacks.onTelemetryUpdate?.({
-      aimAngle: this.aimAngle,
-      shotFired: true,
-      combo: this.combo,
-    });
-    this.emitHud();
-  }
-
-  private clientToBoard(clientX: number, clientY: number): { x: number; y: number } {
-    if (!this.canvas) return { x: BOARD_CONFIG.launcherX, y: BOARD_CONFIG.launcherY - 120 };
-    const rect = this.canvas.getBoundingClientRect();
-    const scaleX = BOARD_CONFIG.width / Math.max(1, rect.width);
-    const scaleY = BOARD_CONFIG.height / Math.max(1, rect.height);
-    return {
-      x: (clientX - rect.left) * scaleX,
-      y: (clientY - rect.top) * scaleY,
-    };
-  }
-
-  private pickAvailableColor(): BubbleColor {
-    const fallback = this.config?.colors ?? ['ruby', 'cyan', 'emerald'];
-    const available = getAvailableColorsOnBoard(this.grid, fallback);
-    return available[Math.floor(Math.random() * available.length)];
-  }
-
-  private ensureQueueColorsValid(): void {
-    const fallback = this.config?.colors ?? ['ruby', 'cyan', 'emerald'];
-    const available = getAvailableColorsOnBoard(this.grid, fallback);
-    if (
-      this.currentBubble.special === 'normal' &&
-      !available.includes(this.currentBubble.color)
-    ) {
-      this.currentBubble.color = available[0];
+    this.recoil = 1;
+    this.reload = 1;
+    this.precision = false;
+    this.current = this.next;
+    this.next = { color: this.pick(), special: 'normal' };
+    if (this.charge >= 1 && this.current.special === 'normal') {
+      this.charge = 0;
+      this.current = { color: this.current.color, special: 'fireball' };
+      this.banner(tr(this.lang, 'supernova'), '#FFB03A', 34, 1.2);
+      soundEngine.play('power', 1, 0.8);
     }
-    if (
-      this.nextBubble.special === 'normal' &&
-      !available.includes(this.nextBubble.color)
-    ) {
-      this.nextBubble.color = available[Math.floor(Math.random() * available.length)];
+    this.path = null;
+    const col = glowOf(this.shot);
+    this.flash(LX + c * 50, ly - s * 50, 58, col, 0.18);
+    for (let i = 0; i < 9; i++) {
+      const a = this.aim + (Math.random() - 0.5) * 0.9;
+      const sp = 160 + Math.random() * 260;
+      this.fx.emit('streak', LX + c * 44, ly - s * 44, Math.cos(a) * sp, -Math.sin(a) * sp, 4, 0.3, col, 0);
+    }
+    soundEngine.play(this.shot.special === 'fireball' ? 'fire' : 'shoot');
+    nativeBridge.triggerHaptic('light', this.haptics);
+    this.emit();
+  }
+
+  private toView(cx: number, cy: number) {
+    const b = this.canvas!.getBoundingClientRect();
+    const k = W / Math.max(1, b.width);
+    return { x: (cx - b.left) * k, y: (cy - b.top) * k };
+  }
+
+  private pointAt(cx: number, cy: number): void {
+    if (!this.canvas) return;
+    const p = this.toView(cx, cy);
+    this.aim = pointerToAimAngle(p.x, p.y, LX, this.launcherY());
+  }
+
+  // ───────────── geometri ─────────────
+  private launcherY(): number {
+    return this.viewH - this.bottomInset - 66;
+  }
+  private readonly podX = 88;
+  private podY(): number {
+    return this.launcherY() + 26;
+  }
+  /** Dünya -> ekran kayması */
+  private offY(): number {
+    return this.topInset - topMargin + 14 - this.cam;
+  }
+  private launcherWorldY(): number {
+    return this.launcherY() - this.offY();
+  }
+  private camGoal(): number {
+    const low = this.bossCell ? 0 : getLowestBubbleBottomY(this.grid);
+    return Math.max(0, low - (this.launcherY() - GAP - (this.topInset - topMargin + 14)));
+  }
+
+  private pick(): BubbleColor {
+    const list = getAvailableColorsOnBoard(this.grid, this.cfg?.colors ?? ['ruby', 'cyan', 'emerald']);
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  private fixQueue(): void {
+    const ok = getAvailableColorsOnBoard(this.grid, this.cfg?.colors ?? ['ruby']);
+    for (const o of [this.current, this.next]) {
+      if (o.special === 'normal' && !ok.includes(o.color)) o.color = ok[Math.floor(Math.random() * ok.length)];
     }
   }
 
-  private loop = (timestamp: number): void => {
-    const rawDt = (timestamp - this.lastTimestamp) / 1000;
-    this.lastTimestamp = timestamp;
-    const dt = Math.min(Math.max(rawDt, 0), 0.05);
-
+  // ───────────── simülasyon ─────────────
+  private loop = (now: number): void => {
+    const raw = Math.max(0, (now - this.last) / 1000);
+    this.last = now;
     if (!this.paused) {
-      this.update(dt);
+      // Uzun süre yavaş kalan cihazlarda çözünürlüğü düşür
+      this.slowFrames = raw > 0.024 && raw < 0.2 ? this.slowFrames + 1 : Math.max(0, this.slowFrames - 2);
+      if (this.slowFrames > 70 && this.quality > 1.3) {
+        this.quality -= 0.5;
+        this.slowFrames = 0;
+        this.resizeCanvas();
+      }
+      this.update(Math.min(raw, 0.05));
       this.render();
-      this.dirtyPausedRender = false;
-    } else if (this.dirtyPausedRender) {
+      this.dirty = false;
+    } else if (this.dirty) {
       this.render();
-      this.dirtyPausedRender = false;
+      this.dirty = false;
     }
-
-    this.rafId = requestAnimationFrame(this.loop);
+    this.raf = requestAnimationFrame(this.loop);
   };
 
-  private update(dt: number): void {
-    this.elapsedSec += dt;
+  private update(real: number): void {
+    this.slowmo = Math.max(0, this.slowmo - real);
+    let dt = real * (this.slowmo > 0 ? 0.35 : 1);
+    this.time += real;
+    const dec = (v: number, k: number) => Math.max(0, v - real * k);
+    this.trauma = dec(this.trauma, 1.9);
+    this.recoil = dec(this.recoil, 6);
+    this.reload = dec(this.reload, 5);
+    this.swapT = dec(this.swapT, 1);
+    this.bossHurt = dec(this.bossHurt, 2.4);
+    this.spin = dec(this.spin, 2.3);
 
-    // Real-time decay for shake, recoil, swap animation, particles, and floating text
-    this.trauma = Math.max(0, this.trauma - dt * 2.4);
-    this.launcherRecoil = Math.max(0, this.launcherRecoil - dt * 6.5);
-    this.swapAnimTimer = Math.max(0, this.swapAnimTimer - dt);
+    const s = this.signal;
+    s.sway = (Math.PI / 2 - this.aim) / 1.3;
+    s.flash = this.trauma ** 2;
+    s.scroll = this.cam;
+    for (const w of s.waves) {
+      w.age += real;
+      w.amp *= Math.exp(-real * 2.4);
+    }
+    while (s.waves.length && s.waves[0].age > 1.3) s.waves.shift();
 
-    this.updateParticles(dt);
-    this.updateEffects(dt);
-
-    // Hitstop pauses simulation step briefly for heavy tactile impact
-    if (this.hitstopTimer > 0) {
-      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+    this.fx.update(dt);
+    this.updateFx(dt);
+    if (this.hitstop > 0) {
+      this.hitstop -= real;
       return;
     }
-
-    // Cell animations
-    for (let r = 0; r < this.grid.length; r++) {
-      for (let c = 0; c < this.grid[r].length; c++) {
-        const cell = this.grid[r][c];
-        if (!cell) continue;
-        if (cell.spawnAnim && cell.spawnAnim > 0) {
-          cell.spawnAnim = Math.max(0, cell.spawnAnim - dt);
-        }
-        if (cell.flashTimer && cell.flashTimer > 0) {
-          cell.flashTimer = Math.max(0, cell.flashTimer - dt);
-        }
-      }
-    }
-
-    // Active projectile flight (sub-stepped for zero tunneling)
-    if (this.projectile) {
-      this.stepProjectile(dt);
-    }
-
-    // Victory / Defeat beat & fireworks cascade
-    if (this.endSequence?.active) {
-      this.endSequence.timer -= dt;
-      if (this.endSequence.victory && this.endSequence.shotsLeftToPop > 0) {
-        if (this.endSequence.timer <= 0) {
-          this.endSequence.shotsLeftToPop--;
-          this.shotsRemaining = this.endSequence.shotsLeftToPop;
-          this.score += 150;
-          const fxX = 70 + Math.random() * (BOARD_CONFIG.width - 140);
-          const fxY = 140 + Math.random() * 240;
-          const colors = ['#38BDF8', '#F43F5E', '#FACC15', '#10B981', '#C084FC'];
-          const col = colors[this.endSequence.shotsLeftToPop % colors.length];
-          this.spawnParticleBurst(fxX, fxY, col, 18);
-          this.spawnShockwave(fxX, fxY, 64, col);
-          this.spawnFloatingText(fxX, fxY - 12, '+150', '#FDE68A', 1.05);
-          soundEngine.playPop(3, 0);
-          this.endSequence.timer = this.endSequence.popInterval;
-          this.emitHud();
-        }
-      } else if (this.endSequence.timer <= 0) {
-        this.finalizeRun(this.endSequence.victory);
-      }
-    }
+    if (this.intro > 0) this.intro = Math.max(0, this.intro - real / 1);
+    this.cam += (this.camGoal() - this.cam) * Math.min(1, real * 3.2);
+    this.updateCells(dt);
+    if (this.shot) this.stepShot(dt);
+    if (this.ending && !this.popping.length) this.stepEnding(real);
   }
 
-  private stepProjectile(dt: number): void {
-    const proj = this.projectile;
-    if (!proj) return;
-
-    const subSteps = 4;
-    const subDt = dt / subSteps;
-    const leftWall = BOARD_CONFIG.leftPadding + BOARD_CONFIG.radius;
-    const rightWall = BOARD_CONFIG.width - BOARD_CONFIG.leftPadding - BOARD_CONFIG.radius;
-    const ceilingY = BOARD_CONFIG.topMargin + BOARD_CONFIG.radius;
-    const hitDistSq = (BOARD_CONFIG.radius * 1.88) ** 2;
-
-    // Emit faint energy trail particles
-    if (Math.random() < 0.7) {
-      const col =
-        proj.special === 'fireball'
-          ? '#FB923C'
-          : proj.special === 'prism'
-            ? '#E879F9'
-            : BUBBLE_PALETTE[proj.color].highlight;
-      this.spawnParticle(
-        proj.x + (Math.random() - 0.5) * 6,
-        proj.y + (Math.random() - 0.5) * 6,
-        -proj.vx * 0.06,
-        -proj.vy * 0.06,
-        proj.special === 'fireball' ? 5 : 3.2,
-        0.22,
-        col,
-      );
-    }
-
-    for (let s = 0; s < subSteps; s++) {
-      const prevX = proj.x;
-      const prevY = proj.y;
-      proj.x += proj.vx * subDt;
-      proj.y += proj.vy * subDt;
-
-      if (proj.x <= leftWall) {
-        proj.x = leftWall + (leftWall - proj.x);
-        proj.vx = Math.abs(proj.vx);
-        soundEngine.playBounce();
-        const col = BUBBLE_PALETTE[proj.color].highlight;
-        this.spawnParticleBurst(leftWall, proj.y, col, 7, 'spark');
-        this.wallPulses.push({ side: 'left', y: proj.y, life: 0.28, maxLife: 0.28, color: col });
-      } else if (proj.x >= rightWall) {
-        proj.x = rightWall - (proj.x - rightWall);
-        proj.vx = -Math.abs(proj.vx);
-        soundEngine.playBounce();
-        const col = BUBBLE_PALETTE[proj.color].highlight;
-        this.spawnParticleBurst(rightWall, proj.y, col, 7, 'spark');
-        this.wallPulses.push({ side: 'right', y: proj.y, life: 0.28, maxLife: 0.28, color: col });
-      }
-
-      // Fireball pierces through bubbles until exiting ceiling!
-      if (proj.special === 'fireball') {
-        for (let r = 0; r < BOARD_CONFIG.maxRows; r++) {
-          const maxCols = getMaxColsForRow(r);
-          for (let c = 0; c < maxCols; c++) {
-            const cell = this.grid[r][c];
-            if (!cell) continue;
-            const pos = hexToPixel(r, c);
-            const dx = proj.x - pos.x;
-            const dy = proj.y - pos.y;
-            if (dx * dx + dy * dy <= hitDistSq) {
-              this.grid[r][c] = null;
-              this.gridVersion++;
-              proj.pierceCount++;
-              this.bubblesPoppedTotal++;
-              this.score += 65;
-              this.spawnParticleBurst(pos.x, pos.y, '#FB923C', 14);
-              this.spawnShockwave(pos.x, pos.y, 44, '#FDE047');
-              soundEngine.playExplosion();
-              this.trauma = Math.min(1, this.trauma + 0.28);
-            }
-          }
+  private updateCells(dt: number): void {
+    for (const row of this.grid)
+      for (const c of row) {
+        if (!c) continue;
+        if (c.spawnAnim) c.spawnAnim = Math.max(0, c.spawnAnim - dt);
+        if (c.flashTimer) c.flashTimer = Math.max(0, c.flashTimer - dt);
+        if (c.vx || c.vy || c.ox || c.oy) {
+          c.vx = ((c.vx ?? 0) - (c.ox ?? 0) * 620 * dt) * Math.exp(-dt * 9);
+          c.vy = ((c.vy ?? 0) - (c.oy ?? 0) * 620 * dt) * Math.exp(-dt * 9);
+          c.ox = (c.ox ?? 0) + c.vx * dt;
+          c.oy = (c.oy ?? 0) + c.vy * dt;
+          if (Math.abs(c.ox) + Math.abs(c.oy) < 0.05 && Math.abs(c.vx) + Math.abs(c.vy) < 1) c.ox = c.oy = c.vx = c.vy = 0;
         }
+      }
+  }
 
-        if (proj.y <= ceilingY - 10) {
-          // Drop any floating bubbles created by fireball tunnel
-          const floating = findFloatingBubbles(this.grid);
-          for (const fc of floating) {
-            const fcell = this.grid[fc.row][fc.col];
-            if (fcell) {
-              this.grid[fc.row][fc.col] = null;
-              this.spawnFallingBubble(fcell);
-            }
-          }
-          if (floating.length > 0) {
-            this.score += calculateMatchScore(0, floating.length, 1);
-            soundEngine.playCascadeDrop(floating.length);
-          }
-          if (proj.pierceCount > 0) this.hitsConnected++;
-          this.projectile = null;
-          this.checkPostShotOutcome();
+  /** Çarpma noktasından çevreye yayılan itme */
+  private shove(x: number, y: number, radius: number, force: number): void {
+    for (const row of this.grid)
+      for (const c of row) {
+        if (!c || c.special === 'boss') continue;
+        const p = hexToPixel(c.row, c.col);
+        const dx = p.x - x;
+        const dy = p.y - y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d > radius) continue;
+        const k = (1 - d / radius) * force;
+        c.vx = (c.vx ?? 0) + (dx / d) * k;
+        c.vy = (c.vy ?? 0) + (dy / d) * k;
+      }
+  }
+
+  private stepShot(dt: number): void {
+    const p = this.shot!;
+    const col = glowOf(p);
+    this.fx.emit('dot', p.x, p.y, -p.vx * 0.05, -p.vy * 0.05, p.special === 'fireball' ? 17 : 10, 0.24, col, 0);
+    if (p.special === 'fireball') this.fx.burst('dot', p.x, p.y, 2, 90, 11, 0.4, Math.random() > 0.5 ? '#FFD21E' : '#FF5A10', -120);
+    const n = 6;
+    const h = dt / n;
+    const lo = PAD + R;
+    const hi = W - PAD - R;
+    for (let i = 0; i < n; i++) {
+      const px = p.x;
+      const py = p.y;
+      p.x += p.vx * h;
+      p.y += p.vy * h;
+      if (p.x < lo || p.x > hi) {
+        const left = p.x < lo;
+        p.x = left ? 2 * lo - p.x : 2 * hi - p.x;
+        p.vx = -p.vx;
+        const wx = left ? PAD : W - PAD;
+        this.walls.push({ x: wx, y: p.y, t: 0.35, color: col });
+        this.fx.burst('streak', wx, p.y, 8, 200, 4, 0.35, col, 0);
+        soundEngine.play('bounce');
+      }
+      if (p.special === 'fireball') {
+        const c = hitCellAt(this.grid, p.x, p.y, HIT_SQ);
+        if (c && this.pierce(c)) return;
+        if (p.y < topMargin) {
+          this.endPierce();
           return;
         }
         continue;
       }
-
-      // Normal / Nova / Prism / Lightning collision
-      if (proj.y <= ceilingY) {
-        this.onProjectileImpact(proj.x, ceilingY, proj);
+      if (p.y <= topMargin + R || hitCellAt(this.grid, p.x, p.y, HIT_SQ)) {
+        this.impact((px + p.x) / 2, Math.max(topMargin + R, (py + p.y) / 2), p);
         return;
-      }
-
-      for (let r = 0; r < BOARD_CONFIG.maxRows; r++) {
-        const maxCols = getMaxColsForRow(r);
-        for (let c = 0; c < maxCols; c++) {
-          if (!this.grid[r][c]) continue;
-          const pos = hexToPixel(r, c);
-          const dx = proj.x - pos.x;
-          const dy = proj.y - pos.y;
-          if (dx * dx + dy * dy <= hitDistSq) {
-            this.onProjectileImpact((prevX + proj.x) * 0.5, (prevY + proj.y) * 0.5, proj);
-            return;
-          }
-        }
       }
     }
   }
 
-  private onProjectileImpact(impactX: number, impactY: number, proj: ActiveProjectile): void {
-    this.projectile = null;
-    const res = resolveShotOnGrid(
-      this.grid,
-      impactX,
-      impactY,
-      proj.color,
-      proj.special,
-      this.combo,
-    );
-    this.gridVersion++;
-
-    if (res.poppedCells.length > 0 || res.crackedCells.length > 0) {
-      this.hitsConnected++;
+  /** Alev topu bir hücreyi deler; bekçiye çarparsa durur (true) */
+  private pierce(at: GridCoord): boolean {
+    const p = this.shot!;
+    const cell = this.grid[at.row][at.col]!;
+    if (cell.special === 'boss') {
+      this.hurtBoss(5, p.x, p.y);
+      this.boom(p.x, p.y, '#FF8A1E', 130);
+      this.endPierce();
+      return true;
     }
+    this.grid[at.row][at.col] = null;
+    this.version++;
+    p.pierced++;
+    this.popped++;
+    this.score += 65;
+    const pos = hexToPixel(at.row, at.col);
+    this.popFx(cell, pos.x, pos.y, p.pierced);
+    this.shove(pos.x, pos.y, 95, 190);
+    this.trauma = Math.min(1, this.trauma + 0.14);
+    return false;
+  }
 
+  private endPierce(): void {
+    const p = this.shot!;
+    this.shot = null;
+    if (p.pierced) this.hits++;
+    const drop = findFloatingBubbles(this.grid).map((f) => {
+      const c = this.grid[f.row][f.col]!;
+      this.grid[f.row][f.col] = null;
+      return c;
+    });
+    if (drop.length) {
+      this.score += calculateMatchScore(0, drop.length, 1);
+      this.popped += drop.length;
+      this.dropCells(drop, 0);
+    }
+    this.version++;
+    this.afterShot();
+  }
+
+  private impact(x: number, y: number, p: Projectile): void {
+    this.shot = null;
+    const before = this.combo;
+    const res = resolveShotOnGrid(this.grid, x, y, p.color, p.special, this.combo);
+    this.version++;
     this.combo = res.comboCount;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
     this.score += res.scoreGained;
-    this.bubblesPoppedTotal += res.poppedCells.length + res.droppedCells.length;
-
-    // Visual & Audio juice scaled to impact weight
-    if (proj.special === 'nova' || res.triggeredBoardSpecials.some((s) => s.special === 'nova')) {
-      const center = res.placedCoord
-        ? hexToPixel(res.placedCoord.row, res.placedCoord.col)
-        : { x: impactX, y: impactY };
-      this.spawnShockwave(center.x, center.y, 138, '#F43F5E');
-      this.spawnShockwave(center.x, center.y, 88, '#FACC15');
-      this.spawnFlash(center.x, center.y, 92, '#FDE047');
-      this.spawnParticleBurst(center.x, center.y, '#FACC15', 22, 'spark');
-      this.spawnParticleBurst(center.x, center.y, '#F43F5E', 14, 'orb');
-      soundEngine.playExplosion();
-      this.hitstopTimer = 0.055;
-      this.trauma = Math.min(1, this.trauma + 0.62);
-      this.callbacks.onTelemetryUpdate?.({
-        aimAngle: this.aimAngle,
-        impactWeight: 0.9,
-        combo: this.combo,
-      });
-      nativeBridge.triggerHaptic('heavy', this.hapticsEnabled);
+    const total = res.poppedCells.length + res.droppedCells.length;
+    this.popped += total;
+    if (total || res.crackedCells.length) this.hits++;
+    const o = res.placedCoord ? hexToPixel(res.placedCoord.row, res.placedCoord.col) : { x, y };
+    const placed = res.placedCoord && this.grid[res.placedCoord.row][res.placedCoord.col];
+    if (placed) {
+      placed.ox = x - o.x;
+      placed.oy = y - o.y;
     }
+    this.shove(o.x, o.y, 105, 150);
+    this.impactFx(res, p, o, before);
+    this.afterShot(res.boardCleared);
+  }
 
-    if (
-      proj.special === 'lightning' ||
-      res.triggeredBoardSpecials.some((s) => s.special === 'lightning')
-    ) {
-      const rowY = res.placedCoord ? hexToPixel(res.placedCoord.row, 0).y : impactY;
-      this.bolts.push({ y: rowY, life: 0.28, maxLife: 0.28 });
-      this.spawnFlash(BOARD_CONFIG.width / 2, rowY, 76, '#FEF08A');
-      soundEngine.playLightning();
-      this.hitstopTimer = 0.045;
+  private impactFx(res: ShotResolution, p: Projectile, o: { x: number; y: number }, before: number): void {
+    const has = (s: SpecialBubbleType) => p.special === s || res.triggeredBoardSpecials.some((x) => x.special === s);
+    if (has('nova')) {
+      const n = res.triggeredBoardSpecials.find((x) => x.special === 'nova');
+      const c = n && p.special !== 'nova' ? hexToPixel(n.row, n.col) : o;
+      this.boom(c.x, c.y, '#FF5A2E', 190);
+    }
+    if (has('lightning')) {
+      const l = res.triggeredBoardSpecials.find((x) => x.special === 'lightning');
+      const y = l && p.special !== 'lightning' ? hexToPixel(l.row, 0).y : o.y;
+      this.bolts.push({ y, t: 0.45 });
+      for (let x = 30; x < W; x += 26) this.fx.burst('streak', x, y, 3, 210, 4, 0.4, '#FFE94A', 0);
       this.trauma = Math.min(1, this.trauma + 0.5);
-      this.callbacks.onTelemetryUpdate?.({
-        aimAngle: this.aimAngle,
-        impactWeight: 0.75,
-        combo: this.combo,
-      });
-      nativeBridge.triggerHaptic('heavy', this.hapticsEnabled);
+      this.hitstop = 0.05;
+      soundEngine.play('zap');
+      nativeBridge.triggerHaptic('heavy', this.haptics);
     }
-
-    if (res.poppedCells.length > 0) {
-      res.poppedCells.forEach((cell, idx) => {
-        const pos = hexToPixel(cell.row, cell.col);
-        const colHex =
-          cell.special === 'stone' ? '#94A3B8' : BUBBLE_PALETTE[cell.color].main;
-        const kind = cell.special === 'stone' || cell.special === 'crystal' ? 'shard' : 'spark';
-        this.spawnParticleBurst(pos.x, pos.y, colHex, 8, kind);
-        this.spawnParticleBurst(pos.x, pos.y, BUBBLE_PALETTE[cell.color].highlight, 4, 'orb');
-        this.spawnShockwave(pos.x, pos.y, 38, colHex);
-        if (idx < 3) {
-          this.spawnFlash(pos.x, pos.y, 34, BUBBLE_PALETTE[cell.color].highlight);
-        }
-        if (idx < 5) {
-          soundEngine.playPop(Math.max(1, this.combo), idx);
-        }
-      });
-
-      if (res.poppedCells.length >= 5 || this.combo >= 3) {
-        this.hitstopTimer = Math.max(this.hitstopTimer, 0.038);
-        this.trauma = Math.min(1, this.trauma + 0.35);
-      }
-
-      this.callbacks.onTelemetryUpdate?.({
-        aimAngle: this.aimAngle,
-        impactWeight: Math.min(1, 0.28 + res.poppedCells.length * 0.08 + this.combo * 0.1),
-        combo: this.combo,
-      });
-
-      const anchor = res.placedCoord
-        ? hexToPixel(res.placedCoord.row, res.placedCoord.col)
-        : { x: impactX, y: impactY };
-
-      if (this.combo >= 2) {
-        this.spawnShockwave(anchor.x, anchor.y, 92, '#FDE047');
-        this.spawnFloatingText(
-          anchor.x,
-          Math.max(80, anchor.y - 24),
-          `COMBO x${this.combo}!  +${res.scoreGained}`,
-          '#FDE047',
-          1.15,
-        );
-      } else {
-        this.spawnFloatingText(
-          anchor.x,
-          Math.max(80, anchor.y - 18),
-          `+${res.scoreGained}`,
-          '#F8FAFC',
-          0.95,
-        );
-      }
-      nativeBridge.triggerHaptic(res.poppedCells.length >= 5 ? 'medium' : 'light', this.hapticsEnabled);
-    } else {
-      soundEngine.playSnap();
-    }
-
-    if (res.crackedCells.length > 0) {
-      soundEngine.playCrack();
-      for (const cc of res.crackedCells) {
-        const pos = hexToPixel(cc.row, cc.col);
-        this.spawnParticleBurst(pos.x, pos.y, '#E0F2FE', 10, 'shard');
-        this.spawnFlash(pos.x, pos.y, 28, '#FFFFFF');
+    if (res.crackedCells.length) {
+      soundEngine.play('crack');
+      for (const c of res.crackedCells) {
+        const q = hexToPixel(c.row, c.col);
+        this.fx.burst('shard', q.x, q.y, 6, 170, 6, 0.6, '#BFE8FF');
       }
     }
-
-    if (res.droppedCells.length > 0) {
-      for (const dc of res.droppedCells) {
-        this.spawnFallingBubble(dc);
-      }
-      soundEngine.playCascadeDrop(res.droppedCells.length);
+    for (const c of res.thawedCells) {
+      const q = hexToPixel(c.row, c.col);
+      this.fx.burst('shard', q.x, q.y, 8, 150, 6, 0.7, '#8FDCFF');
+      this.fx.burst('dot', q.x, q.y, 5, 90, 8, 0.5, '#5CC4FF', -40);
     }
-
-    this.ensureQueueColorsValid();
-    this.checkPostShotOutcome(res.boardCleared, res.dangerBreached);
-  }
-
-  private checkPostShotOutcome(
-    knownBoardCleared?: boolean,
-    knownDangerBreached?: boolean,
-  ): void {
-    const boardCleared = knownBoardCleared ?? countTargetBubbles(this.grid) === 0;
-    if (boardCleared) {
-      soundEngine.playVictory();
-      nativeBridge.triggerHaptic('heavy', this.hapticsEnabled);
-      const popInterval =
-        this.shotsRemaining > 0
-          ? Math.min(0.11, 0.72 / Math.max(1, this.shotsRemaining))
-          : 0.11;
-      this.endSequence = {
-        active: true,
-        victory: true,
-        timer: 0.2,
-        shotsLeftToPop: this.shotsRemaining,
-        popInterval,
-      };
-      this.emitHud();
+    if (res.thawedCells.length) soundEngine.play('crack', 0.8, 1.25);
+    if (!res.poppedCells.length) {
+      soundEngine.play('snap');
+      if (before >= 2) this.label(o.x, o.y - 26, tr(this.lang, 'comboLost'), '#AAB4D8', 15);
       return;
     }
 
-    if (knownDangerBreached || this.shotsRemaining <= 0) {
-      soundEngine.playDefeat();
-      nativeBridge.triggerHaptic('heavy', this.hapticsEnabled);
-      this.endSequence = {
-        active: true,
-        victory: false,
-        timer: 0.42,
-        shotsLeftToPop: 0,
-        popInterval: 0.11,
-      };
-      this.emitHud();
-      return;
-    }
+    // Patlama dalgası çarpma noktasından dışarı yayılır
+    let maxDelay = 0;
+    const at = res.placedCoord ?? { row: 0, col: 0 };
+    [...res.poppedCells]
+      .sort((a, b) => hexDistance(a, at) - hexDistance(b, at))
+      .forEach((cell, i) => {
+        const q = hexToPixel(cell.row, cell.col);
+        const delay = Math.min(0.5, hexDistance(cell, at) * 0.045 + i * 0.008);
+        maxDelay = Math.max(maxDelay, delay);
+        this.popping.push({ x: q.x, y: q.y, cell, delay, note: this.combo + i });
+      });
+    if (res.droppedCells.length) this.dropCells(res.droppedCells, maxDelay + 0.05);
+    this.charge = Math.min(1, this.charge + (res.poppedCells.length + res.droppedCells.length * 1.5) / CHARGE_NEEDED);
 
-    this.emitHud();
+    const n = res.poppedCells.length + res.droppedCells.length;
+    this.label(o.x, o.y - 14, `+${res.scoreGained}`, '#FFFFFF', 20 + Math.min(16, n));
+    const word = n >= 26 ? 'praise4' : n >= 17 ? 'praise3' : n >= 11 ? 'praise2' : n >= 7 ? 'praise1' : '';
+    if (word) {
+      this.banner(tr(this.lang, word), ['#7DFFA8', '#7CD8FF', '#FF9BF2', '#FFD23A'][Number(word[6]) - 1], 34 + Number(word[6]) * 5, 1);
+    } else if (this.combo >= 3) {
+      this.banner(`${tr(this.lang, 'combo')} x${this.combo}`, '#FFD23A', 32, 0.9);
+    }
+    if (n >= 7 || this.combo >= 3) {
+      this.hitstop = Math.max(this.hitstop, 0.045);
+      this.trauma = Math.min(1, this.trauma + 0.25 + n * 0.012);
+      this.wave(o.x, o.y, Math.min(1, 0.3 + n * 0.03));
+    }
+    nativeBridge.triggerHaptic(n >= 7 ? 'medium' : 'light', this.haptics);
+    if (res.bossDamage) this.hurtBoss(res.bossDamage, o.x, o.y);
   }
 
-  private finalizeRun(victory: boolean): void {
-    if (!this.config) return;
-    this.endSequence = null;
+  private hurtBoss(dmg: number, x: number, y: number): void {
+    if (!this.bossCell || this.bossHp <= 0) return;
+    this.bossHp = Math.max(0, this.bossHp - dmg);
+    this.bossHurt = 1;
+    this.score += dmg * 60;
+    const c = hexToPixel(this.bossCell.row, this.bossCell.col);
+    this.label(c.x, c.y - 66, `-${dmg}`, '#FF6A6A', 30);
+    this.fx.burst('streak', (x + c.x) / 2, (y + c.y) / 2, 16, 300, 5, 0.5, '#FFFFFF', 0);
+    soundEngine.play('boss_hit');
+    this.trauma = Math.min(1, this.trauma + 0.35);
+    nativeBridge.triggerHaptic('heavy', this.haptics);
+  }
 
-    const stars = victory
-      ? calculateStars(this.score, this.config.starThresholds)
-      : 0;
-    const coinsEarned = victory
-      ? 35 + stars * 20 + (this.config.mode === 'challenge' ? this.config.rewardCoins : 0)
-      : Math.min(20, Math.floor(this.bubblesPoppedTotal * 0.5));
-    const xpEarned = victory ? 80 + stars * 35 : 25;
-    const accuracyPercent =
-      this.shotsUsed > 0
-        ? Math.min(100, Math.round((this.hitsConnected / this.shotsUsed) * 100))
-        : 100;
+  /** Bekçinin sırası: çevresindeki küme döner, belirli aralıkla yeni top çağırır */
+  private bossTurn(): void {
+    const b = this.bossCell;
+    if (!b || this.bossHp <= 0) return;
+    const attack = this.shotsUsed % BOSS_ATTACK_EVERY === 0;
+    const lost = runBossTurn(this.grid, b, attack, this.cfg!.colors);
+    if (lost.length) this.dropCells(lost, 0);
+    if (attack) soundEngine.play('whoosh', 0.8, 0.7);
+    this.dropFloating();
+    this.spin = 1;
+    this.version++;
+  }
 
-    this.callbacks.onRunFinished({
+  private dropFloating(): void {
+    const cells = findFloatingBubbles(this.grid).map((f) => {
+      const c = this.grid[f.row][f.col]!;
+      this.grid[f.row][f.col] = null;
+      return c;
+    });
+    if (cells.length) this.dropCells(cells, 0);
+  }
+
+  private goalLeft(): number {
+    if (this.cfg?.goal === 'boss') return this.bossHp;
+    if (this.cfg?.goal === 'cores') return countSpecial(this.grid, 'core');
+    return countTargetBubbles(this.grid);
+  }
+
+  private afterShot(cleared = false): void {
+    const goal = this.cfg!.goal;
+    const done = (cleared && goal !== 'boss') || this.goalLeft() === 0;
+    if (done) {
+      this.win();
+      return;
+    }
+    for (const row of this.grid)
+      for (const c of row) {
+        if (c?.special === 'shift') {
+          const list = this.cfg!.colors;
+          c.color = list[(list.indexOf(c.color) + 1) % list.length];
+          c.spawnAnim = 0.12;
+        }
+      }
+    this.bossTurn();
+    this.fixQueue();
+    this.path = null;
+    if (this.shotsLeft <= 0) {
+      soundEngine.play('lose');
+      nativeBridge.triggerHaptic('heavy', this.haptics);
+      this.ending = { victory: false, timer: 0.7, bonus: 0, step: 0 };
+    }
+    this.emit();
+  }
+
+  private win(): void {
+    this.slowmo = 0.45;
+    if (this.bossCell) {
+      const c = hexToPixel(this.bossCell.row, this.bossCell.col);
+      for (let i = 0; i < 5; i++) this.boom(c.x + (Math.random() - 0.5) * 90, c.y + (Math.random() - 0.5) * 90, ['#FFD21E', '#FF5A2E', '#FFFFFF'][i % 3], 230);
+      this.fx.burst('star', c.x, c.y, 16, 420, 13, 1.4, '#fff');
+      this.bossCell = null;
+    }
+    // Kalan her şey düşer
+    const rest: GridCell[] = [];
+    for (const row of this.grid)
+      for (let c = 0; c < row.length; c++) {
+        if (row[c]) {
+          if (row[c]!.special !== 'boss') rest.push(row[c]!);
+          row[c] = null;
+        }
+      }
+    if (rest.length) {
+      this.score += rest.length * 30;
+      this.popped += rest.length;
+      this.dropCells(rest, 0.1, true);
+    }
+    this.version++;
+    soundEngine.play('win');
+    nativeBridge.triggerHaptic('heavy', this.haptics);
+    this.banner(tr(this.lang, this.cfg!.goal === 'boss' ? 'bossDown' : 'levelDone'), '#FFE27A', 40, 1.5);
+    this.ending = {
+      victory: true,
+      timer: 0.75,
+      bonus: this.shotsLeft,
+      step: Math.max(0.035, Math.min(0.13, 1.5 / Math.max(1, this.shotsLeft))),
+    };
+    this.emit();
+  }
+
+  private stepEnding(dt: number): void {
+    const e = this.ending!;
+    e.timer -= dt;
+    if (e.timer > 0) return;
+    if (e.victory && e.bonus > 0) {
+      e.bonus--;
+      this.shotsLeft = e.bonus;
+      this.score += 150;
+      // Kalan atışlar havai fişek olur
+      const x = 50 + Math.random() * (W - 100);
+      const y = this.launcherWorldY() - 180 - Math.random() * (this.launcherY() - this.topInset - 260);
+      const col = ['#FF2A3D', '#1E90FF', '#22D34A', '#FFB300', '#A233FF'][e.bonus % 5];
+      this.ring(x, y, 70, col, 4);
+      this.flash(x, y, 80, col, 0.3);
+      this.fx.burst('streak', x, y, 18, 330, 5, 0.75, col, 160);
+      this.fx.burst('star', x, y, 2, 180, 9, 0.9, '#fff');
+      this.label(x, y - 8, '+150', '#FFF3B0', 19);
+      soundEngine.play('pop', 0.8, 1 + (e.bonus % 8) * 0.08);
+      e.timer = e.step;
+      if (e.bonus === 0) e.timer = 0.75;
+      this.emit();
+      return;
+    }
+    this.finish(e.victory);
+  }
+
+  private finish(victory: boolean): void {
+    const c = this.cfg!;
+    this.ending = null;
+    this.paused = true;
+    const stars = victory ? calculateStars(this.score, c.starThresholds) : 0;
+    this.cb.onRunFinished({
       victory,
-      mode: this.config.mode,
-      levelId: this.config.levelId,
-      challengeId: this.config.challengeId,
-      levelName: this.config.levelName,
-      levelNameTr: this.config.levelNameTr,
+      mode: c.mode,
+      levelId: c.levelId,
+      challengeId: c.challengeId,
+      levelName: c.levelName,
+      levelNameTr: c.levelNameTr,
       score: this.score,
       stars,
-      coinsEarned,
-      xpEarned,
+      coinsEarned: victory
+        ? 35 + stars * 20 + (c.goal === 'boss' ? 100 : 0) + (c.mode === 'challenge' ? c.rewardCoins : 0)
+        : Math.min(20, Math.floor(this.popped * 0.5)),
+      xpEarned: victory ? 80 + stars * 35 : 25,
       maxCombo: this.maxCombo,
       shotsUsed: this.shotsUsed,
-      shotsBonus: this.shotsRemaining * 150,
-      bubblesPopped: this.bubblesPoppedTotal,
-      accuracyPercent,
-      extraShotAdUsed: this.extraShotAdUsed,
+      shotsBonus: 0,
+      bubblesPopped: this.popped,
+      bubblesDropped: this.dropped,
+      accuracyPercent: this.shotsUsed ? Math.min(100, Math.round((this.hits / this.shotsUsed) * 100)) : 100,
+      extraShotAdUsed: this.adUsed,
     });
   }
 
-  private spawnFallingBubble(cell: {
-    row: number;
-    col: number;
-    color: BubbleColor;
-    special: SpecialBubbleType;
-    hp: number;
-  }): void {
-    const pos = hexToPixel(cell.row, cell.col);
-    this.fallingBubbles.push({
-      x: pos.x,
-      y: pos.y,
-      vx: (Math.random() - 0.5) * 150,
-      vy: -65 - Math.random() * 60,
-      rot: 0,
-      vRot: (Math.random() - 0.5) * 8,
-      color: cell.color,
-      special: cell.special,
-      hp: cell.hp,
-    });
+  // ───────────── efektler ─────────────
+  private ring(x: number, y: number, r: number, color: string, w: number, life = 0.42) {
+    this.rings.push({ x, y, r, t: 0, life, color, w });
+  }
+  private flash(x: number, y: number, r: number, color: string, life: number) {
+    this.flashes.push({ x, y, r, t: 0, life, color });
+  }
+  private label(x: number, y: number, text: string, color: string, size: number) {
+    this.labels.push({ x: Math.max(56, Math.min(W - 56, x)), y, text, color, size, t: 0, life: 0.95, banner: false });
+  }
+  private banner(text: string, color: string, size: number, life: number) {
+    this.labels = this.labels.filter((l) => !l.banner);
+    this.labels.push({ x: W / 2, y: 0, text, color, size, t: 0, life, banner: true });
+  }
+  private wave(x: number, y: number, amp: number) {
+    this.signal.waves.push({ x: x / W, y: (y + this.offY()) / this.viewH, age: 0, amp });
   }
 
-  private spawnParticle(
-    x: number,
-    y: number,
-    vx: number,
-    vy: number,
-    size: number,
-    maxLife: number,
-    color: string,
-    kind: 'orb' | 'spark' | 'shard' = 'orb',
-  ): void {
-    const p = this.particles[this.particleCursor];
-    this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
-    p.active = true;
-    p.x = x;
-    p.y = y;
-    p.vx = vx;
-    p.vy = vy;
-    p.size = size;
-    p.life = maxLife;
-    p.maxLife = maxLife;
-    p.color = color;
-    p.kind = kind;
-    p.rot = Math.atan2(vy, vx);
+  private boom(x: number, y: number, color: string, r: number): void {
+    this.flash(x, y, r, '#FFF2C0', 0.22);
+    this.flash(x, y, r * 1.3, color, 0.4);
+    this.ring(x, y, r, '#FFFFFF', 7);
+    this.ring(x, y, r * 0.7, color, 12, 0.55);
+    this.fx.burst('streak', x, y, 26, 480, 6, 0.6, '#FFD23A', 120);
+    this.fx.burst('dot', x, y, 16, 200, 20, 0.7, color, -60);
+    this.shove(x, y, 190, 420);
+    this.wave(x, y, 1);
+    this.trauma = Math.min(1, this.trauma + 0.6);
+    this.hitstop = 0.06;
+    soundEngine.play('boom');
+    nativeBridge.triggerHaptic('heavy', this.haptics);
   }
 
-  private spawnParticleBurst(
-    x: number,
-    y: number,
-    color: string,
-    count: number,
-    kind: 'orb' | 'spark' | 'shard' = 'orb',
-  ): void {
-    for (let i = 0; i < count; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 80 + Math.random() * 230;
-      this.spawnParticle(
-        x,
-        y,
-        Math.cos(ang) * spd,
-        Math.sin(ang) * spd,
-        2.8 + Math.random() * 3.6,
-        0.32 + Math.random() * 0.28,
-        color,
-        kind,
-      );
+  private popFx(cell: GridCell, x: number, y: number, note: number): void {
+    if (cell.special === 'core') {
+      this.freeCore(x, y);
+      return;
+    }
+    const c = cell.special === 'stone' ? '#94A3B8' : main(cell.color);
+    this.flash(x, y, 40, hot(cell.color), 0.18);
+    this.ring(x, y, 34, c, 4, 0.3);
+    this.fx.burst('shard', x, y, 5, 190, 7, 0.65, c, 620);
+    this.fx.burst('dot', x, y, 6, 170, 8, 0.5, c, 120);
+    this.fx.burst('streak', x, y, 4, 260, 3.4, 0.35, hot(cell.color), 0);
+    const scale = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+    soundEngine.play('pop', 0.75, 2 ** (scale[Math.min(scale.length - 1, Math.max(0, note - 1))] / 12) * 0.9);
+  }
+
+  private freeCore(x: number, y: number): void {
+    this.ring(x, y, 80, '#FFD23A', 6, 0.6);
+    this.flash(x, y, 90, '#FFE27A', 0.4);
+    this.fx.burst('star', x, y, 7, 240, 10, 1, '#fff', 200);
+    this.fx.burst('streak', x, y, 14, 280, 4, 0.6, '#FFE27A', 0);
+    this.label(x, y - 20, '+500', '#FFE27A', 26);
+    this.score += 500;
+    soundEngine.play('core');
+    nativeBridge.triggerHaptic('medium', this.haptics);
+  }
+
+  private dropCells(cells: GridCell[], delay: number, spread = false): void {
+    this.dropped += cells.length;
+    for (const cell of cells) {
+      const p = hexToPixel(cell.row, cell.col);
+      this.falling.push({
+        x: p.x,
+        y: p.y,
+        vx: (Math.random() - 0.5) * (spread ? 360 : 150),
+        vy: -60 - Math.random() * (spread ? 300 : 90),
+        cell,
+        delay: delay + Math.random() * 0.09 + (spread ? 0 : (cell.row % 6) * 0.012),
+        bounced: false,
+      });
     }
   }
 
-  private spawnFlash(x: number, y: number, radius: number, color: string): void {
-    this.flashes.push({
-      x,
-      y,
-      radius,
-      life: 0.16,
-      maxLife: 0.16,
-      color,
-    });
-  }
+  private updateFx(dt: number): void {
+    const live = <T extends { t: number; life: number }>(a: T[]) => a.filter((e) => (e.t += dt) < e.life);
+    this.rings = live(this.rings);
+    this.flashes = live(this.flashes);
+    this.labels = live(this.labels);
+    this.bolts = this.bolts.filter((b) => (b.t -= dt) > 0);
+    this.walls = this.walls.filter((w) => (w.t -= dt) > 0);
 
-  private spawnShockwave(x: number, y: number, maxRadius: number, color: string): void {
-    this.shockwaves.push({
-      x,
-      y,
-      radius: 12,
-      maxRadius,
-      life: 0.3,
-      maxLife: 0.3,
-      color,
+    this.popping = this.popping.filter((p) => {
+      p.delay -= dt;
+      if (p.delay > 0) return true;
+      this.popFx(p.cell, p.x, p.y, p.note);
+      return false;
     });
-  }
 
-  private spawnFloatingText(
-    x: number,
-    y: number,
-    text: string,
-    color: string,
-    scale = 1,
-  ): void {
-    this.floatingTexts.push({
-      x: Math.max(70, Math.min(BOARD_CONFIG.width - 70, x)),
-      y,
-      vy: -42,
-      text,
-      color,
-      scale,
-      life: 0.85,
-      maxLife: 0.85,
-    });
-  }
-
-  private updateParticles(dt: number): void {
-    for (const p of this.particles) {
-      if (!p.active) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        continue;
+    const floor = this.launcherWorldY() + 6;
+    this.falling = this.falling.filter((f) => {
+      f.delay -= dt;
+      if (f.delay > 0) return true;
+      f.vy += 1350 * dt;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      if (f.x < PAD + R || f.x > W - PAD - R) f.vx *= -0.8;
+      f.x = Math.max(PAD + R, Math.min(W - PAD - R, f.x));
+      if (f.y < floor) return true;
+      if (f.cell.special === 'core') {
+        this.freeCore(f.x, floor - 10);
+        return false;
       }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.vy += 260 * dt;
-      p.rot += dt * 5;
-    }
-  }
-
-  private updateEffects(dt: number): void {
-    for (let i = this.fallingBubbles.length - 1; i >= 0; i--) {
-      const fb = this.fallingBubbles[i];
-      fb.vy += 880 * dt;
-      fb.x += fb.vx * dt;
-      fb.y += fb.vy * dt;
-      fb.rot += fb.vRot * dt;
-
-      if (Math.random() < 0.45) {
-        this.spawnParticle(
-          fb.x + (Math.random() - 0.5) * 10,
-          fb.y,
-          -fb.vx * 0.12,
-          -fb.vy * 0.08,
-          2.4,
-          0.26,
-          BUBBLE_PALETTE[fb.color].highlight,
-          'orb',
-        );
-      }
-
-      if (fb.y >= BOARD_CONFIG.launcherY - 14) {
-        const colHex = BUBBLE_PALETTE[fb.color].main;
-        this.spawnParticleBurst(fb.x, BOARD_CONFIG.launcherY - 14, colHex, 10, 'spark');
-        this.spawnFlash(fb.x, BOARD_CONFIG.launcherY - 14, 26, colHex);
-        this.fallingBubbles.splice(i, 1);
-      }
-    }
-
-    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
-      const sw = this.shockwaves[i];
-      sw.life -= dt;
-      const t = 1 - sw.life / sw.maxLife;
-      sw.radius = 12 + (sw.maxRadius - 12) * (1 - (1 - t) * (1 - t));
-      if (sw.life <= 0) this.shockwaves.splice(i, 1);
-    }
-
-    for (let i = this.flashes.length - 1; i >= 0; i--) {
-      this.flashes[i].life -= dt;
-      if (this.flashes[i].life <= 0) this.flashes.splice(i, 1);
-    }
-
-    for (let i = this.wallPulses.length - 1; i >= 0; i--) {
-      this.wallPulses[i].life -= dt;
-      if (this.wallPulses[i].life <= 0) this.wallPulses.splice(i, 1);
-    }
-
-    for (let i = this.bolts.length - 1; i >= 0; i--) {
-      this.bolts[i].life -= dt;
-      if (this.bolts[i].life <= 0) this.bolts.splice(i, 1);
-    }
-
-    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
-      const ft = this.floatingTexts[i];
-      ft.life -= dt;
-      ft.y += ft.vy * dt;
-      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
-    }
-
-    this.callbacks.onTelemetryUpdate?.({
-      aimAngle: this.aimAngle,
-      combo: this.combo,
+      const c = main(f.cell.color);
+      this.flash(f.x, floor, 34, c, 0.22);
+      this.fx.burst('dot', f.x, floor, 5, 190, 8, 0.5, c, 300);
+      this.fx.burst('streak', f.x, floor, 3, 260, 3.5, 0.4, hot(f.cell.color), 200);
+      soundEngine.play('pop', 0.35, 0.7 + Math.random() * 0.5);
+      return false;
     });
   }
 
+  // ───────────── çizim ─────────────
   private render(): void {
-    if (!this.canvas || !this.ctx || !this.config) return;
-    const ctx = this.ctx;
-    const dpr = this.canvas.width / BOARD_CONFIG.width;
+    const { canvas, ctx } = this;
+    if (!canvas || !ctx || !this.cfg) return;
+    const k = canvas.width / W;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    ctx.clearRect(0, 0, W, this.viewH);
+    const mag = this.trauma ** 2 * 11;
+    const sx = mag * Math.sin(this.time * 71);
+    const sy = mag * Math.cos(this.time * 83);
+    const zoom = 1 + this.trauma ** 2 * 0.02;
+    ctx.translate(W / 2 + sx, this.viewH / 2 + sy);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-W / 2, -this.viewH / 2);
 
+    let cam = this.cam;
+    if (this.intro > 0) {
+      const total = this.cam > 40 ? 1.5 : 0.8;
+      const e = easeOut(1 - this.intro / total);
+      cam = this.introFrom + (this.cam - this.introFrom) * e;
+    }
+    const off = this.topInset - topMargin + 14 - cam;
     ctx.save();
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, BOARD_CONFIG.width, BOARD_CONFIG.height);
-
-    // Camera shake (trauma^2)
-    if (this.trauma > 0.01) {
-      const mag = this.trauma * this.trauma * 10;
-      ctx.translate((Math.random() * 2 - 1) * mag, (Math.random() * 2 - 1) * mag);
+    ctx.translate(0, off);
+    this.drawArena(ctx, off);
+    if (!this.shot && !this.ending && this.intro <= 0 && this.spin <= 0) this.drawAim(ctx);
+    this.drawGrid(ctx, off);
+    if (this.bossCell) this.drawBoss(ctx);
+    for (const p of this.popping) {
+      const s = 1 + Math.max(0, 0.08 - p.delay) * 2.2;
+      this.painter.orb(ctx, p.cell.color, p.cell.special === 'boss' ? 'normal' : p.cell.special, 1, p.x, p.y, s);
     }
+    this.drawEffects(ctx);
+    ctx.restore();
+    this.drawLauncher(ctx);
+    ctx.save();
+    ctx.translate(0, off);
+    // Düşen toplar fırlatıcının önünden geçer
+    for (const f of this.falling) this.painter.orb(ctx, f.cell.color, f.cell.special, f.cell.hp, f.x, f.y);
+    this.fx.draw(ctx);
+    this.drawLabels(ctx, false);
+    ctx.restore();
+    this.drawLabels(ctx, true);
+    this.drawVignette(ctx);
+  }
 
-    // Playfield side rails & top ceiling laser barrier
-    this.drawArenaFrame(ctx);
-
-    // Danger line indicator (glows softly when bubbles approach threshold)
-    this.drawDangerLine(ctx);
-
-    // Aim trajectory preview (when not actively shooting)
-    if (!this.projectile && !this.endSequence?.active) {
-      this.drawAimGuide(ctx);
+  private drawArena(ctx: CanvasRenderingContext2D, off: number): void {
+    const w = WORLDS.find((x) => x.id === this.cfg!.worldId) ?? WORLDS[0];
+    const y0 = -off;
+    const y1 = this.launcherWorldY() + 30;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const x of [PAD - 5, W - PAD + 5]) {
+      const g = ctx.createLinearGradient(0, y0, 0, y1);
+      g.addColorStop(0, `${w.accentHex}00`);
+      g.addColorStop(0.3, `${w.accentHex}66`);
+      g.addColorStop(1, `${w.secondaryHex}00`);
+      ctx.fillStyle = g;
+      ctx.fillRect(x - 1, y0, 2, y1 - y0);
     }
-
-    // Grid bubbles
-    const r = BOARD_CONFIG.radius;
-    for (let row = 0; row < BOARD_CONFIG.maxRows; row++) {
-      const maxCols = getMaxColsForRow(row);
-      for (let col = 0; col < maxCols; col++) {
-        const cell = this.grid[row]?.[col];
-        if (!cell) continue;
-        const pos = hexToPixel(row, col);
-        const sprite = this.renderer.getBubbleSprite(
-          cell.color,
-          cell.special,
-          cell.hp,
-          this.bubbleStyle,
-          this.colorblindSymbols,
-        );
-
-        let scale = 1;
-        if (cell.spawnAnim && cell.spawnAnim > 0) {
-          const p = 1 - cell.spawnAnim / 0.16;
-          scale = 0.72 + 0.28 * p;
-        }
-        const drawSize = (r + 4) * 2 * scale;
-        ctx.drawImage(
-          sprite,
-          pos.x - drawSize / 2,
-          pos.y - drawSize / 2,
-          drawSize,
-          drawSize,
-        );
-
-        if (cell.flashTimer && cell.flashTimer > 0) {
-          ctx.save();
-          ctx.globalAlpha = Math.min(0.75, cell.flashTimer * 3);
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fill();
-          ctx.restore();
-        }
-      }
-    }
-
-    // Falling cascade bubbles
-    for (const fb of this.fallingBubbles) {
-      const sprite = this.renderer.getBubbleSprite(
-        fb.color,
-        fb.special,
-        fb.hp,
-        this.bubbleStyle,
-        this.colorblindSymbols,
-      );
-      const drawSize = (r + 4) * 2;
-      ctx.save();
-      ctx.translate(fb.x, fb.y);
-      ctx.rotate(fb.rot);
-      ctx.drawImage(sprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
-      ctx.restore();
-    }
-
-    // Active projectile
-    if (this.projectile) {
-      const sprite = this.renderer.getBubbleSprite(
-        this.projectile.color,
-        this.projectile.special,
-        2,
-        this.bubbleStyle,
-        this.colorblindSymbols,
-      );
-      const drawSize = (r + 4) * 2;
-      ctx.drawImage(
-        sprite,
-        this.projectile.x - drawSize / 2,
-        this.projectile.y - drawSize / 2,
-        drawSize,
-        drawSize,
-      );
-    }
-
-    // Lightning bolts (fast double-stroke glow without expensive shadowBlur)
-    for (const bolt of this.bolts) {
-      const alpha = Math.max(0, bolt.life / bolt.maxLife);
-      ctx.save();
+    for (const p of this.walls) this.painter.light(ctx, p.color, p.x, p.y, 74, p.t * 2.4);
+    ctx.restore();
+    // Tavan kirişi
+    const cy = topMargin - 9;
+    if (cy + off > -30) {
+      const g = ctx.createLinearGradient(0, cy - 9, 0, cy + 9);
+      g.addColorStop(0, '#5B6BA8');
+      g.addColorStop(0.45, '#2A3468');
+      g.addColorStop(1, '#0E1233');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(14, bolt.y);
-      for (let x = 36; x <= BOARD_CONFIG.width - 14; x += 28) {
-        ctx.lineTo(x, bolt.y + (Math.random() - 0.5) * 18);
-      }
-      ctx.globalAlpha = alpha * 0.45;
-      ctx.strokeStyle = '#FACC15';
-      ctx.lineWidth = 10;
-      ctx.stroke();
-
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = '#FEF08A';
-      ctx.lineWidth = 3.5;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Additive radial impact flashes
-    if (this.flashes.length > 0) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (const fl of this.flashes) {
-        const alpha = Math.max(0, fl.life / fl.maxLife);
-        const rad = fl.radius * (1.2 - alpha * 0.35);
-        const grad = ctx.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, rad);
-        grad.addColorStop(0, '#FFFFFF');
-        grad.addColorStop(0.35, fl.color);
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.globalAlpha = alpha * 0.85;
-        ctx.fillStyle = grad;
+      ctx.roundRect(3, cy - 9, W - 6, 17, 8);
+      ctx.fill();
+      ctx.fillStyle = w.accentHex;
+      ctx.globalAlpha = 0.75 + 0.25 * Math.sin(this.time * 3);
+      for (let x = 24; x < W - 10; x += 36) {
         ctx.beginPath();
-        ctx.arc(fl.x, fl.y, rad, 0, Math.PI * 2);
+        ctx.roundRect(x, cy + 1, 20, 3.4, 2);
         ctx.fill();
       }
-      ctx.restore();
+      ctx.globalAlpha = 1;
     }
+  }
 
-    // Shockwave rings
-    for (const sw of this.shockwaves) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, sw.life / sw.maxLife) * 0.85;
-      ctx.beginPath();
-      ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
-      ctx.strokeStyle = sw.color;
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.restore();
+  private trajectory() {
+    const key = `${this.aim.toFixed(4)}|${this.version}|${this.precision}|${this.current.color}${this.current.special}|${this.launcherWorldY().toFixed(0)}`;
+    if (this.path?.key !== key) {
+      const res = computeTrajectory(LX, this.launcherWorldY(), this.aim, this.grid, this.precision ? 4 : 1);
+      let match: GridCoord[] = [];
+      if (res.snapCell && this.current.special === 'normal') {
+        const { row, col } = res.snapCell;
+        this.grid[row][col] = { row, col, color: this.current.color, special: 'normal', hp: 1, id: 0 };
+        match = findColorMatchCluster(this.grid, row, col, this.current.color);
+        this.grid[row][col] = null;
+        match = match.length >= 3 ? match.filter((m) => m.row !== row || m.col !== col) : [];
+      }
+      this.path = { key, res, match };
     }
+    return this.path;
+  }
 
-    // Multi-shape particles (orbs, velocity-streaked sparks, crystal diamond shards)
-    for (const p of this.particles) {
-      if (!p.active) continue;
-      const alpha = Math.max(0, p.life / p.maxLife);
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = p.color;
-      if (p.kind === 'spark') {
-        ctx.translate(p.x, p.y);
-        ctx.rotate(Math.atan2(p.vy, p.vx));
-        ctx.fillRect(-p.size * 1.9, -p.size * 0.38, p.size * 3.8, p.size * 0.76);
-      } else if (p.kind === 'shard') {
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
+  private drawAim(ctx: CanvasRenderingContext2D): void {
+    const { res, match } = this.trajectory();
+    const color = this.precision ? '#7CD8FF' : glowOf(this.current);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const gap = 17;
+    let carry = 58 - ((this.time * 46) % gap);
+    let dist = 0;
+    for (let i = 1; i < res.points.length; i++) {
+      const a = res.points[i - 1];
+      const b = res.points[i];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      for (let d = carry; d < len; d += gap) {
+        const fade = this.precision ? 1 : Math.max(0.28, 1 - (dist + d) / 1000);
+        const x = a.x + ((b.x - a.x) * d) / len;
+        const y = a.y + ((b.y - a.y) * d) / len;
+        this.painter.light(ctx, color, x, y, 10, fade * 0.9);
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = '#fff';
         ctx.beginPath();
-        ctx.moveTo(0, -p.size * 1.35);
-        ctx.lineTo(p.size * 0.9, 0);
-        ctx.lineTo(0, p.size * 1.35);
-        ctx.lineTo(-p.size * 0.9, 0);
-        ctx.closePath();
+        ctx.arc(x, y, 2.5, 0, 7);
         ctx.fill();
+      }
+      carry = len < carry ? carry - len : gap - ((len - carry) % gap);
+      dist += len;
+    }
+    ctx.restore();
+    if (res.snapCell && this.current.special !== 'fireball') {
+      const p = hexToPixel(res.snapCell.row, res.snapCell.col);
+      ctx.save();
+      ctx.globalAlpha = 0.42;
+      this.painter.orb(ctx, this.current.color, this.current.special, 1, p.x, p.y, 0.96);
+      ctx.restore();
+      ctx.strokeStyle = '#fff';
+      ctx.globalAlpha = 0.8;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, R - 0.5 + Math.sin(this.time * 8), 0, 7);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      // Patlayacak grubu önceden ışıldat
+      const a = 0.45 + 0.25 * Math.sin(this.time * 9);
+      for (const m of match) {
+        const q = hexToPixel(m.row, m.col);
+        this.painter.light(ctx, '#ffffff', q.x, q.y, 32, a);
+      }
+    }
+  }
+
+  private cellPos(c: GridCell): { x: number; y: number } {
+    const p = hexToPixel(c.row, c.col);
+    if (this.spin > 0 && this.bossCell && hexDistance(c, this.bossCell) <= 5) {
+      const b = hexToPixel(this.bossCell.row, this.bossCell.col);
+      const a = (-Math.PI / 3) * (1 - easeOut(1 - this.spin));
+      const dx = p.x - b.x;
+      const dy = p.y - b.y;
+      return { x: b.x + dx * Math.cos(a) - dy * Math.sin(a), y: b.y + dx * Math.sin(a) + dy * Math.cos(a) };
+    }
+    return p;
+  }
+
+  private drawGrid(ctx: CanvasRenderingContext2D, off: number): void {
+    const vis: Array<{ c: GridCell; x: number; y: number }> = [];
+    for (const row of this.grid)
+      for (const c of row) {
+        if (!c || c.special === 'boss') continue;
+        const p = this.cellPos(c);
+        const y = p.y + (c.oy ?? 0);
+        if (y + off < -30 || y + off > this.viewH) continue;
+        vis.push({ c, x: p.x + (c.ox ?? 0), y });
+      }
+    // Temas gölgesi: küme arka plandan ayrılsın
+    ctx.fillStyle = 'rgba(4,3,24,.34)';
+    ctx.beginPath();
+    for (const v of vis) {
+      ctx.moveTo(v.x + R + 4, v.y + 6);
+      ctx.arc(v.x, v.y + 6, R + 3, 0, 7);
+    }
+    ctx.fill();
+    const glint = ((this.time * 0.28) % 1.9) * 900 - 200;
+    for (const { c, x, y } of vis) {
+      const sc = c.spawnAnim ? backOut(1 - c.spawnAnim / 0.22) : 1;
+      if (c.special === 'core') this.painter.light(ctx, '#FFD23A', x, y, 40, 0.5 + 0.2 * Math.sin(this.time * 4 + c.col));
+      this.painter.orb(ctx, c.color, c.special, c.hp, x, y, Math.max(0.1, sc));
+      if (c.flashTimer) this.painter.light(ctx, '#ffffff', x, y, 34, c.flashTimer * 4);
+      // Kümeyi tarayan ışık
+      const g = 1 - Math.abs(x + (y + off) * 0.6 - glint) / 46;
+      if (g > 0 && !isInert(c)) this.painter.light(ctx, '#ffffff', x - 4, y - 5, 20, g * 0.55);
+    }
+  }
+
+  private drawBoss(ctx: CanvasRenderingContext2D): void {
+    const b = this.bossCell!;
+    const p = hexToPixel(b.row, b.col);
+    const im = img(`boss${this.cfg!.worldId}`);
+    const w = WORLDS.find((x) => x.id === this.cfg!.worldId) ?? WORLDS[0];
+    const look = (this.aim - Math.PI / 2) * -5;
+    const hurt = this.bossHurt;
+    const pulse = 1 + 0.025 * Math.sin(this.time * 3) + hurt * 0.12 * Math.sin(hurt * 20);
+    const x = p.x + look + hurt * Math.sin(this.time * 60) * 4;
+    const y = p.y + Math.sin(this.time * 2) * 2;
+    this.painter.light(ctx, w.accentHex, x, y, 120, 0.55 + hurt * 0.4);
+    if (im.complete && im.naturalWidth) {
+      const s = 134 * pulse;
+      ctx.drawImage(im, x - s / 2, y - s / 2, s, s);
+      if (hurt > 0.5) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = (hurt - 0.5) * 1.6;
+        ctx.drawImage(im, x - s / 2, y - s / 2, s, s);
+        ctx.restore();
+      }
+    }
+    // Can yayı
+    const f = this.bossHp / Math.max(1, this.bossMax);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = 'rgba(6,4,30,.8)';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 72, Math.PI * 1.18, Math.PI * 1.82);
+    ctx.stroke();
+    ctx.lineWidth = 5.5;
+    ctx.strokeStyle = f > 0.5 ? '#5CFF8F' : f > 0.25 ? '#FFC23A' : '#FF4A5A';
+    if (f > 0) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 72, Math.PI * 1.18, Math.PI * (1.18 + 0.64 * f));
+      ctx.stroke();
+    }
+  }
+
+  private drawEffects(ctx: CanvasRenderingContext2D): void {
+    if (this.shot) {
+      const p = this.shot;
+      this.painter.light(ctx, glowOf(p), p.x, p.y, p.special === 'fireball' ? 64 : 40, 0.8);
+      const a = Math.atan2(p.vy, p.vx);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(a);
+      ctx.scale(1.1, 0.92);
+      ctx.rotate(-a);
+      this.painter.orb(ctx, p.color, p.special, 1, 0, 0);
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const f of this.flashes) {
+      const q = f.t / f.life;
+      this.painter.light(ctx, f.color, f.x, f.y, f.r * (0.7 + q * 0.5), (1 - q) ** 1.5);
+    }
+    for (const r of this.rings) {
+      const q = easeOut(r.t / r.life);
+      ctx.globalAlpha = 1 - q;
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = r.w * (1 - q) + 0.5;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 8 + (r.r - 8) * q, 0, 7);
+      ctx.stroke();
+    }
+    for (const b of this.bolts) {
+      for (const [lw, c, a] of [
+        [22, '#FFB300', 0.25],
+        [9, '#FFE94A', 0.6],
+        [3.5, '#FFFFFF', 1],
+      ] as const) {
+        ctx.globalAlpha = a * Math.min(1, b.t * 3.5);
+        ctx.strokeStyle = c;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(0, b.y);
+        for (let x = 16; x <= W; x += 16) ctx.lineTo(x, b.y + (Math.random() - 0.5) * 26);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  private drawLauncher(ctx: CanvasRenderingContext2D): void {
+    const y = this.launcherY();
+    const cur = this.current;
+    const col = this.shotsLeft > 0 ? glowOf(cur) : '#4A5B9A';
+    this.painter.launcher(ctx, LX, y, this.aim, this.recoil, this.charge, this.time, col);
+    // Sıradaki top yuvası ve kalan atış
+    const px = this.podX;
+    const py = this.podY();
+    this.pod(ctx, px, py, 24);
+    const sw = this.swapT > 0 ? Math.sin((this.swapT / 0.22) * Math.PI) : 0;
+    if (this.shotsLeft > 1) this.painter.orb(ctx, this.next.color, this.next.special, 1, px + sw * 50, py - sw * 26, 0.8);
+    const cx = W - this.podX;
+    this.pod(ctx, cx, py, 27);
+    const low = this.shotsLeft <= 5;
+    this.text(ctx, String(this.shotsLeft), cx, py + 1, 25 * (low ? 1 + 0.06 * Math.sin(this.time * 9) : 1), low ? '#FF7A7A' : '#FFFFFF');
+    if (this.shotsLeft > 0 && !this.ending) {
+      const e = this.reload;
+      const bx = LX - sw * 50 - (LX - px) * e;
+      const by = y + sw * 14 + (py - y) * e - Math.sin(e * Math.PI) * 22;
+      this.painter.orb(ctx, cur.color, cur.special, 1, bx, by, 0.8 + 0.28 * (1 - e));
+    }
+  }
+
+  private pod(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+    const g = ctx.createLinearGradient(0, y - r, 0, y + r);
+    g.addColorStop(0, 'rgba(70,84,160,.9)');
+    g.addColorStop(1, 'rgba(16,18,58,.95)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r + 3, 0, 7);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(8,8,36,.9)';
+    ctx.beginPath();
+    ctx.arc(x, y + 1, r - 1, 0, 7);
+    ctx.fill();
+  }
+
+  private text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, size: number, color: string): void {
+    ctx.font = `${size}px "Orbit Display", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = size * 0.26;
+    ctx.strokeStyle = '#1B0B52';
+    ctx.strokeText(s, x, y + size * 0.06);
+    ctx.fillStyle = color;
+    ctx.fillText(s, x, y);
+  }
+
+  private drawLabels(ctx: CanvasRenderingContext2D, banner: boolean): void {
+    for (const l of this.labels) {
+      if (l.banner !== banner) continue;
+      const q = l.t / l.life;
+      const inn = Math.min(1, l.t / 0.22);
+      const s = Math.max(0.01, backOut(inn));
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (1 - q) * 3.5);
+      if (banner) {
+        const y = this.topInset + (this.launcherY() - this.topInset) * 0.52;
+        this.painter.light(ctx, l.color, l.x, y, 190, 0.35 * (1 - q));
+        ctx.globalAlpha = Math.min(1, (1 - q) * 4);
+        ctx.translate(l.x, y - q * 26);
+        ctx.rotate(-0.045);
+        // Uzun metin ekrana sığsın
+        ctx.font = `${l.size}px "Orbit Display", sans-serif`;
+        const fit = Math.min(1, (W - 40) / Math.max(1, ctx.measureText(l.text).width));
+        ctx.scale(s * fit, s * fit);
+        const g = ctx.createLinearGradient(0, -l.size / 2, 0, l.size / 2);
+        g.addColorStop(0, '#FFFFFF');
+        g.addColorStop(0.55, l.color);
+        ctx.lineJoin = 'round';
+        this.text(ctx, l.text, 0, 0, l.size, l.color);
+        ctx.fillStyle = g;
+        ctx.fillText(l.text, 0, 0);
       } else {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.translate(l.x, l.y - easeOut(q) * 38);
+        ctx.scale(s, s);
+        this.text(ctx, l.text, 0, 0, l.size, l.color);
       }
       ctx.restore();
     }
-
-    // Launcher + Loaded Bubble + Next Bubble Orbital Pod
-    this.drawLauncherAssembly(ctx);
-
-    // Floating score / combo callouts
-    for (const ft of this.floatingTexts) {
-      ctx.save();
-      ctx.globalAlpha = Math.min(1, (ft.life / ft.maxLife) * 1.4);
-      ctx.font = `700 ${Math.round(16 * ft.scale)}px Outfit, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(7, 11, 25, 0.9)';
-      ctx.strokeText(ft.text, ft.x, ft.y);
-      ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, ft.x, ft.y);
-      ctx.restore();
-    }
-
-    ctx.restore();
   }
 
-  private drawArenaFrame(ctx: CanvasRenderingContext2D): void {
-    const leftX = BOARD_CONFIG.leftPadding;
-    const rightX = BOARD_CONFIG.width - BOARD_CONFIG.leftPadding;
-    const topY = BOARD_CONFIG.topMargin;
-    const world = WORLDS.find((w) => w.id === this.config?.worldId) ?? WORLDS[0];
-
-    // Subtle translucent arena glass backing letting the 3D scene shine through with high contrast
-    ctx.fillStyle = 'rgba(7, 11, 25, 0.54)';
-    ctx.beginPath();
-    ctx.roundRect(leftX - 4, topY - 4, rightX - leftX + 8, BOARD_CONFIG.height - topY - 10, 16);
-    ctx.fill();
-
-    // Side ricochet wall rails tinted by active World theme
-    const railGrad = ctx.createLinearGradient(0, topY, 0, BOARD_CONFIG.launcherY);
-    railGrad.addColorStop(0, world.accentHex);
-    railGrad.addColorStop(0.5, world.secondaryHex);
-    railGrad.addColorStop(1, 'rgba(56, 189, 248, 0.12)');
-
-    ctx.save();
-    ctx.globalAlpha = 0.58;
-    ctx.strokeStyle = railGrad;
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(leftX, BOARD_CONFIG.launcherY - 18);
-    ctx.lineTo(leftX, topY);
-    ctx.lineTo(rightX, topY);
-    ctx.lineTo(rightX, BOARD_CONFIG.launcherY - 18);
-    ctx.stroke();
-    ctx.restore();
-
-    // Wall ricochet glow pulses
-    for (const wp of this.wallPulses) {
-      const wx = wp.side === 'left' ? leftX : rightX;
-      const alpha = Math.max(0, wp.life / wp.maxLife);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = alpha;
-      const g = ctx.createLinearGradient(0, wp.y - 46, 0, wp.y + 46);
-      g.addColorStop(0, 'rgba(0,0,0,0)');
-      g.addColorStop(0.5, wp.color);
-      g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.strokeStyle = g;
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(wx, wp.y - 46);
-      ctx.lineTo(wx, wp.y + 46);
-      ctx.stroke();
-      ctx.restore();
-    }
+  private drawVignette(ctx: CanvasRenderingContext2D): void {
+    // Son 3 atışta kenarlarda kırmızı uyarı
+    if (this.shotsLeft > 3 || this.shotsLeft === 0 || this.ending) return;
+    const a = 0.22 + 0.12 * Math.sin(this.time * 6);
+    const g = ctx.createRadialGradient(W / 2, this.viewH / 2, W * 0.55, W / 2, this.viewH / 2, this.viewH * 0.62);
+    g.addColorStop(0, 'rgba(255,30,60,0)');
+    g.addColorStop(1, `rgba(255,30,60,${a})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, this.viewH);
   }
 
-  private drawDangerLine(ctx: CanvasRenderingContext2D): void {
-    let closestRowY = 0;
-    for (let r = BOARD_CONFIG.maxRows - 1; r >= 0; r--) {
-      if (this.grid[r]?.some((c) => c !== null)) {
-        closestRowY = hexToPixel(r, 0).y + BOARD_CONFIG.radius;
-        break;
-      }
-    }
-    const nearDanger = closestRowY >= BOARD_CONFIG.dangerLineY - 82;
-    const pulse = nearDanger ? 0.45 + 0.35 * Math.sin(this.elapsedSec * 7) : 0.16;
-
-    ctx.save();
-    ctx.strokeStyle = nearDanger
-      ? `rgba(244, 63, 94, ${pulse})`
-      : `rgba(148, 163, 184, ${pulse})`;
-    ctx.lineWidth = nearDanger ? 2 : 1.5;
-    ctx.setLineDash([8, 8]);
-    ctx.beginPath();
-    ctx.moveTo(BOARD_CONFIG.leftPadding + 6, BOARD_CONFIG.dangerLineY);
-    ctx.lineTo(BOARD_CONFIG.width - BOARD_CONFIG.leftPadding - 6, BOARD_CONFIG.dangerLineY);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  private drawAimGuide(ctx: CanvasRenderingContext2D): void {
-    const maxBounces = this.activePrecision ? 2 : 1;
-    let traj: ReturnType<typeof computeTrajectory>;
-    if (
-      this.cachedTrajectory &&
-      Math.abs(this.cachedTrajectory.aimAngle - this.aimAngle) < 0.0002 &&
-      this.cachedTrajectory.maxBounces === maxBounces &&
-      this.cachedTrajectory.gridVersion === this.gridVersion
-    ) {
-      traj = this.cachedTrajectory.result;
-    } else {
-      traj = computeTrajectory(
-        BOARD_CONFIG.launcherX,
-        BOARD_CONFIG.launcherY,
-        this.aimAngle,
-        this.grid,
-        maxBounces,
-      );
-      this.cachedTrajectory = {
-        aimAngle: this.aimAngle,
-        maxBounces,
-        gridVersion: this.gridVersion,
-        result: traj,
-      };
-    }
-
-    const guideColor =
-      this.currentBubble.special === 'fireball'
-        ? '#FB923C'
-        : this.currentBubble.special === 'prism'
-          ? '#E879F9'
-          : this.activePrecision
-            ? '#38BDF8'
-            : BUBBLE_PALETTE[this.currentBubble.color].highlight;
-
-    ctx.save();
-    ctx.strokeStyle = guideColor;
-    ctx.lineWidth = this.activePrecision ? 3 : 2.2;
-    ctx.globalAlpha = this.activePrecision ? 0.85 : 0.52;
-    ctx.setLineDash([6, 10]);
-    ctx.lineDashOffset = -(this.elapsedSec * 44) % 16;
-
-    ctx.beginPath();
-    traj.points.forEach((pt, idx) => {
-      if (idx === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-    });
-    ctx.stroke();
-
-    // Target ghost ring at exact snap cell
-    if (traj.snapCell && this.currentBubble.special !== 'fireball') {
-      const targetPos = hexToPixel(traj.snapCell.row, traj.snapCell.col);
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 0.72;
-      ctx.beginPath();
-      ctx.arc(targetPos.x, targetPos.y, BOARD_CONFIG.radius - 2, 0, Math.PI * 2);
-      ctx.strokeStyle = guideColor;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  private drawLauncherAssembly(ctx: CanvasRenderingContext2D): void {
-    this.renderer.drawLauncher(
-      ctx,
-      this.aimAngle,
-      this.launcherRecoil,
-      this.launcherSkin,
-      this.elapsedSec,
-    );
-
-    const r = BOARD_CONFIG.radius;
-    const drawSize = (r + 4) * 2;
-
-    // Next Bubble pod at lower-left
-    const nextX = 134;
-    const nextY = BOARD_CONFIG.launcherY + 10;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(nextX, nextY, 21, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    const nextSprite = this.renderer.getBubbleSprite(
-      this.nextBubble.color,
-      this.nextBubble.special,
-      2,
-      this.bubbleStyle,
-      this.colorblindSymbols,
-    );
-    const nextSize = drawSize * 0.74;
-    ctx.drawImage(nextSprite, nextX - nextSize / 2, nextY - nextSize / 2, nextSize, nextSize);
-    ctx.restore();
-
-    // Active loaded bubble on launcher
-    if (!this.projectile && this.shotsRemaining > 0 && !this.endSequence?.active) {
-      const curSprite = this.renderer.getBubbleSprite(
-        this.currentBubble.color,
-        this.currentBubble.special,
-        2,
-        this.bubbleStyle,
-        this.colorblindSymbols,
-      );
-      const swapT = this.swapAnimTimer > 0 ? Math.sin((this.swapAnimTimer / 0.18) * Math.PI) : 0;
-      const bx = BOARD_CONFIG.launcherX - swapT * 36;
-      const by = BOARD_CONFIG.launcherY - swapT * 14;
-      ctx.drawImage(curSprite, bx - drawSize / 2, by - drawSize / 2, drawSize, drawSize);
-    }
-  }
-
-  private emitHud(): void {
-    if (!this.config) return;
-    this.callbacks.onHudUpdate({
-      mode: this.config.mode,
-      levelId: this.config.levelId,
-      challengeId: this.config.challengeId,
-      levelName: this.config.levelName,
-      levelNameTr: this.config.levelNameTr,
-      worldId: this.config.worldId,
+  private emit(): void {
+    const c = this.cfg;
+    if (!c) return;
+    this.cb.onHudUpdate({
+      mode: c.mode,
+      levelId: c.levelId,
+      challengeId: c.challengeId,
+      levelName: c.levelName,
+      levelNameTr: c.levelNameTr,
+      worldId: c.worldId,
       score: this.score,
-      bestScore: Math.max(this.config.bestScore, this.score),
-      shotsRemaining: this.shotsRemaining,
-      maxShots: this.config.shots,
+      bestScore: Math.max(c.bestScore, this.score),
+      shotsRemaining: this.shotsLeft,
+      maxShots: c.shots,
       combo: this.combo,
       maxCombo: this.maxCombo,
       bubblesRemaining: countTargetBubbles(this.grid),
-      starThresholds: this.config.starThresholds,
-      currentBubble: { ...this.currentBubble },
-      nextBubble: { ...this.nextBubble },
-      activePrecision: this.activePrecision,
-      canSwap: !this.projectile && !this.endSequence?.active,
+      starThresholds: c.starThresholds,
+      currentBubble: { ...this.current },
+      nextBubble: { ...this.next },
+      activePrecision: this.precision,
+      goal: c.goal,
+      goalLeft: this.goalLeft(),
+      goalTotal: c.goal === 'boss' ? this.bossMax : c.goal === 'cores' ? this.coresTotal : 0,
+      charge: this.charge,
+      canSwap: !this.shot && !this.ending,
     });
   }
 }

@@ -1,18 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  Coins,
-  Pause,
-  RotateCcw,
-  Star,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
-import {
-  BOARD_CONFIG,
-  POWERUP_LIST,
-  WORLDS,
-} from '../config/constants';
+import { Pause } from 'lucide-react';
+import { POWERUP_LIST } from '../config/constants';
 import { OrbitGameEngine, type LevelStartConfig } from '../game/OrbitGameEngine';
+import { artUrl } from '../game/art';
 import { t } from '../i18n/translations';
 import type {
   HudSnapshot,
@@ -20,8 +10,9 @@ import type {
   RunOutcome,
   SaveDataV2,
 } from '../types/game';
-import { CosmicScene3D, type Scene3DTelemetry } from './CosmicScene3D';
-import { PowerUpIconSvg } from './PowerUpIconSvg';
+import { Backdrop, createSceneSignal } from './Backdrop';
+import { PowerUpOrb, SpecialOrb } from './OrbImage';
+import { Icon } from './Sheet';
 
 interface GamePlayViewProps {
   levelConfig: LevelStartConfig;
@@ -30,8 +21,6 @@ interface GamePlayViewProps {
   extraShotsGrantNonce: number;
   save: SaveDataV2;
   onPauseToggle: () => void;
-  onRestart: () => void;
-  onMuteToggle: () => void;
   onUsePowerUp: (id: Exclude<PowerUpId, 'switch'>, costCoins: number) => boolean;
   onRunFinished: (outcome: Omit<RunOutcome, 'leveledUp' | 'newPlayerLevel' | 'bestScore'>) => void;
   hintText?: string;
@@ -44,8 +33,6 @@ export function GamePlayView({
   extraShotsGrantNonce,
   save,
   onPauseToggle,
-  onRestart,
-  onMuteToggle,
   onUsePowerUp,
   onRunFinished,
   hintText,
@@ -54,15 +41,11 @@ export function GamePlayView({
   const engineRef = useRef<OrbitGameEngine | null>(null);
   const onRunFinishedRef = useRef(onRunFinished);
   onRunFinishedRef.current = onRunFinished;
-  const telemetryRef = useRef<Scene3DTelemetry>({
-    aimAngle: Math.PI / 2,
-    shotImpulse: 0,
-    impactTrauma: 0,
-    combo: 0,
-  });
+  const signalRef = useRef(createSceneSignal());
+  const headerRef = useRef<HTMLElement | null>(null);
+  const footerRef = useRef<HTMLElement | null>(null);
 
   const lang = save.settings.language;
-  const world = WORLDS.find((w) => w.id === levelConfig.worldId) ?? WORLDS[0];
 
   const [hud, setHud] = useState<HudSnapshot>({
     mode: levelConfig.mode,
@@ -82,6 +65,10 @@ export function GamePlayView({
     currentBubble: { color: 'cyan', special: 'normal' },
     nextBubble: { color: 'ruby', special: 'normal' },
     activePrecision: false,
+    goal: levelConfig.goal,
+    goalLeft: 0,
+    goalTotal: 0,
+    charge: 0,
     canSwap: true,
   });
 
@@ -101,28 +88,24 @@ export function GamePlayView({
       onRunFinished: (outcome) => {
         onRunFinishedRef.current(outcome);
       },
-      onTelemetryUpdate: (data) => {
-        const tel = telemetryRef.current;
-        tel.aimAngle = data.aimAngle;
-        tel.combo = data.combo;
-        if (data.shotFired) {
-          tel.shotImpulse = 1;
-        }
-        if (data.impactWeight) {
-          tel.impactTrauma = Math.min(1, tel.impactTrauma + data.impactWeight);
-        }
-      },
-    });
+    }, signalRef.current);
     engineRef.current = engine;
+    if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__orbit = engine;
     if (canvasRef.current) {
       engine.attachCanvas(canvasRef.current);
     }
 
-    const handleResize = () => engine.resizeCanvas();
-    window.addEventListener('resize', handleResize);
+    const handleResize = () => {
+      engine.resizeCanvas();
+      engine.setInsets(headerRef.current?.offsetHeight ?? 80, footerRef.current?.offsetHeight ?? 76);
+    };
+    handleResize();
+    const observer = new ResizeObserver(handleResize);
+    if (canvasRef.current) observer.observe(canvasRef.current);
+    if (headerRef.current) observer.observe(headerRef.current);
 
     return () => {
-      window.removeEventListener('resize', handleResize);
+      observer.disconnect();
       engine.detachCanvas();
       engineRef.current = null;
     };
@@ -135,19 +118,27 @@ export function GamePlayView({
       bubbleStyle: save.equippedBubbleStyle,
       colorblindSymbols: save.settings.colorblindSymbols,
       hapticsEnabled: save.settings.haptics,
+      language: save.settings.language,
     });
   }, [
     save.equippedLauncher,
     save.equippedBubbleStyle,
     save.settings.colorblindSymbols,
     save.settings.haptics,
+    save.settings.language,
   ]);
 
-  // Start / restart level on levelConfig or runNonce change
+  // Yalnızca bölüm değişince ya da yeniden oynanınca başlat. levelConfig kayıtla birlikte
+  // yenilendiği için ona bağlanırsa bölüm, sonuç ekranının arkasında sıfırlanır.
+  const configRef = useRef(levelConfig);
+  configRef.current = levelConfig;
+  const hintRef = useRef(hintText);
+  hintRef.current = hintText;
+  const runKey = `${levelConfig.mode}:${levelConfig.challengeId ?? levelConfig.levelId}:${runNonce}`;
   useEffect(() => {
-    engineRef.current?.startLevel(levelConfig);
-    setShowHint(Boolean(hintText));
-  }, [levelConfig, runNonce, hintText]);
+    engineRef.current?.startLevel(configRef.current);
+    setShowHint(Boolean(hintRef.current));
+  }, [runKey]);
 
   // Sync pause state
   useEffect(() => {
@@ -255,304 +246,104 @@ export function GamePlayView({
     };
   }, [paused]);
 
-  const starProgressPct = Math.min(
-    100,
-    Math.round((hud.score / Math.max(1, hud.starThresholds[2])) * 100),
-  );
-
-  const earnedStars =
-    hud.score >= hud.starThresholds[2]
-      ? 3
-      : hud.score >= hud.starThresholds[1]
-        ? 2
-        : hud.score >= hud.starThresholds[0]
-          ? 1
-          : 0;
+  const [t1, t2, t3] = hud.starThresholds;
+  const pct = Math.min(100, (hud.score / Math.max(1, t3)) * 100);
+  const goalIcon =
+    hud.goal === 'cores' ? <SpecialOrb id="core" className="w-9 h-9" /> : hud.goal === 'boss' ? <img src={artUrl(`boss${levelConfig.worldId}`)} alt="" className="w-10 h-10" /> : <PowerUpOrb id="prism" className="w-9 h-9" />;
 
   return (
-    <div className="relative h-dvh w-screen overflow-hidden bg-[#070B19] flex flex-col items-center justify-between select-none">
-      {/* World-Matched Backdrop */}
-      <div className="absolute inset-0 pointer-events-none">
-        <img
-          src={world.backdropUrl}
-          alt={lang === 'tr' ? world.nameTr : world.name}
-          referrerPolicy="no-referrer"
-          className="h-full w-full object-cover opacity-55"
-        />
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'radial-gradient(circle at 50% 45%, rgba(7,11,25,0.24) 0%, rgba(7,11,25,0.88) 100%)',
-          }}
-        />
-      </div>
+    <div className="relative h-dvh w-screen overflow-hidden select-none bg-[#0B0630]">
+      <Backdrop world={levelConfig.worldId} dim={0.5} paused={paused} signalRef={signalRef} />
 
-      {/* Live 3D Orbital Core & Cosmic Shards Reacting to Shots & Aim */}
-      <CosmicScene3D
-        worldId={levelConfig.worldId}
-        paused={paused}
-        layoutMode="gameplay"
-        telemetryRef={telemetryRef}
-      />
-
-      {/* Top Perimeter HUD (Pointer pass-through outside buttons) */}
-      <header
-        className="relative z-20 w-full max-w-[560px] px-3 pt-2.5 flex items-center justify-between gap-2 pointer-events-none"
-        style={{
-          paddingTop: 'calc(var(--safe-top) + 8px)',
-          paddingLeft: 'max(12px, calc(var(--safe-left) + 10px))',
-          paddingRight: 'max(12px, calc(var(--safe-right) + 10px))',
-        }}
-      >
-        {/* Left: Level + Score + Star Bar */}
-        <div className="flex items-center gap-3 bg-[#0B1124]/90 border border-slate-700/70 rounded-xl px-3 py-1.5 min-w-0">
-          <div className="min-w-0">
-            <div className="text-[11px] text-slate-400 truncate">
-              {lang === 'tr' ? world.nameTr : world.name} ·{' '}
-              {hud.mode === 'challenge'
-                ? t(lang, 'challenges')
-                : `${t(lang, 'level')} ${hud.levelId}`}
-            </div>
-            <div className="flex items-center gap-2">
-              <span
-                className="font-mono-num font-bold text-base sm:text-lg text-white tabular-nums"
-                data-testid="hud-score"
-              >
-                {hud.score}
-              </span>
-              <div className="flex items-center gap-0.5" aria-label={`Stars ${earnedStars} of 3`}>
-                {[1, 2, 3].map((idx) => (
-                  <Star
-                    key={idx}
-                    className={`w-3.5 h-3.5 ${
-                      earnedStars >= idx
-                        ? 'text-amber-400 fill-amber-400'
-                        : 'text-slate-600'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-            <div className="w-28 sm:w-36 h-1.5 rounded-full bg-slate-800 overflow-hidden mt-0.5">
-              <div
-                className="h-full bg-amber-400 transition-transform duration-150 origin-left"
-                style={{ transform: `scaleX(${starProgressPct / 100})` }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Center/Right: Shots Counter + Utility Buttons */}
-        <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
-          <div
-            className={`px-3 py-1.5 rounded-xl border text-center min-w-[60px] ${
-              hud.shotsRemaining <= 4
-                ? 'bg-rose-950/90 border-rose-500/70 text-rose-200'
-                : 'bg-[#0B1124]/90 border-slate-700/70 text-slate-100'
-            }`}
-          >
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">
-              {t(lang, 'shots')}
-            </div>
-            <div
-              className="font-mono-num font-bold text-base sm:text-lg leading-tight tabular-nums"
-              data-testid="hud-shots"
-            >
-              {hud.shotsRemaining}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onMuteToggle();
-            }}
-            aria-label={t(lang, 'muteAll')}
-            className="h-10 w-10 rounded-xl bg-[#0B1124]/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            {save.settings.muted ? (
-              <VolumeX className="w-4 h-4 text-rose-400" />
-            ) : (
-              <Volume2 className="w-4 h-4 text-cyan-400" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onRestart();
-            }}
-            aria-label={t(lang, 'restart')}
-            className="h-10 w-10 rounded-xl bg-[#0B1124]/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onPauseToggle();
-            }}
-            aria-label={t(lang, 'paused')}
-            className="h-10 w-10 rounded-xl bg-[#0B1124]/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <Pause className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* Isolated Canvas Playfield (>=85% unobstructed area) */}
-      <div className="relative z-10 flex-1 w-full flex items-center justify-center min-h-0 px-2 py-1">
-        <div
-          className="relative h-full max-h-[760px] aspect-[440/760] max-w-full flex items-center justify-center"
-        >
-          <canvas
-            ref={canvasRef}
-            data-testid="game-canvas"
-            onContextMenu={(e) => e.preventDefault()}
-            onPointerMove={(e) =>
-              engineRef.current?.handlePointerMove(e.clientX, e.clientY)
+      <div className="relative h-full mx-auto game-column">
+        <canvas
+          ref={canvasRef}
+          data-testid="game-canvas"
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerMove={(e) => engineRef.current?.handlePointerMove(e.clientX, e.clientY)}
+          onPointerDown={(e) => {
+            setShowHint(false);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // Pointer capture desteklenmiyorsa yok say
             }
-            onPointerDown={(e) => {
-              setShowHint(false);
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                // Ignore if pointer capture is unsupported
-              }
-              engineRef.current?.handlePointerDown(e.clientX, e.clientY, e.button);
-            }}
-            onPointerUp={(e) => {
-              try {
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                }
-              } catch {
-                // Ignore release errors
-              }
-              engineRef.current?.handlePointerUp(e.clientX, e.clientY, e.button);
-            }}
-            onPointerCancel={(e) => {
-              try {
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                }
-              } catch {
-                // Ignore release errors
-              }
-              engineRef.current?.cancelPointer();
-            }}
-            style={{ width: '100%', height: '100%', touchAction: 'none' }}
-            className="block rounded-2xl cursor-crosshair"
-          />
-
-          {/* Subtle Level Tip Banner (dismisses on first shot) */}
-          {showHint && hintText && (
-            <div className="absolute bottom-[136px] left-4 right-4 pointer-events-none flex justify-center">
-              <div className="px-3.5 py-2 rounded-xl bg-[#0B1124]/92 border border-cyan-500/40 text-xs text-slate-200 text-center max-w-xs shadow-lg">
-                {hintText}
-              </div>
-            </div>
-          )}
-
-          {/* Insufficient Coins Toast */}
-          {coinNotice && (
-            <div className="absolute top-16 left-1/2 -translate-x-1/2 pointer-events-none">
-              <div className="px-3.5 py-1.5 rounded-lg bg-rose-950/95 border border-rose-500/60 text-xs font-medium text-rose-100">
-                {coinNotice}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom Perimeter Power-Up Dock */}
-      <footer
-        className="relative z-20 w-full max-w-[540px] px-2.5 pb-2.5 flex items-center justify-between gap-1.5 pointer-events-auto"
-        style={{
-          paddingBottom: 'calc(var(--safe-bottom) + 8px)',
-          paddingLeft: 'max(10px, calc(var(--safe-left) + 8px))',
-          paddingRight: 'max(10px, calc(var(--safe-right) + 8px))',
-        }}
-      >
-        {/* Swap Button */}
-        <button
-          type="button"
-          tabIndex={-1}
-          disabled={!hud.canSwap}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            engineRef.current?.swapBubbles();
+            engineRef.current?.handlePointerDown(e.clientX, e.clientY, e.button);
           }}
-          aria-label={`${t(lang, 'swap')} [C]`}
-          title={`${t(lang, 'swap')} [C]`}
-          className="min-h-[50px] px-2.5 py-1.5 rounded-xl bg-[#0B1124]/92 hover:bg-slate-800 disabled:opacity-45 border border-slate-700/80 text-slate-100 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer shrink-0"
-        >
-          <PowerUpIconSvg id="switch" className="w-4 h-4 text-cyan-400" />
-          <span className="text-[10px] font-medium whitespace-nowrap">
-            {t(lang, 'swap')} <span className="text-slate-400 hidden sm:inline">[C]</span>
-          </span>
-        </button>
+          onPointerUp={(e) => engineRef.current?.handlePointerUp(e.clientX, e.clientY, e.button)}
+          onPointerCancel={() => engineRef.current?.cancelPointer()}
+          className="absolute inset-0 w-full h-full touch-none"
+        />
 
-        {/* 5 Tactical Power-Ups */}
-        <div className="flex-1 grid grid-cols-5 gap-1.5">
+        <header ref={headerRef} className="absolute inset-x-0 top-0 z-20 flex items-start gap-2 pointer-events-none hud-top">
+          <button type="button" tabIndex={-1} onClick={onPauseToggle} aria-label={t(lang, 'paused')} className="btn btn-blue btn-icon pointer-events-auto">
+            <Pause className="w-5 h-5 fill-white" strokeWidth={1.5} />
+          </button>
+
+          <div className="hud-plaque flex-1 min-w-0 px-3.5 pt-1.5 pb-2.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[12px] font-extrabold text-violet-200 truncate">
+                {hud.mode === 'challenge' ? (lang === 'tr' ? hud.levelNameTr : hud.levelName) : `${t(lang, 'level')} ${hud.levelId}`}
+              </span>
+              <span className="num text-xl leading-none" data-testid="hud-score">
+                {hud.score.toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US')}
+              </span>
+            </div>
+            <div className="relative h-3 mt-1.5 rounded-full bg-black/50 shadow-[inset_0_2px_3px_rgba(0,0,0,.6)]">
+              <div className="absolute inset-y-0 left-0 rounded-full star-bar transition-[width] duration-300" style={{ width: `${Math.max(4, pct)}%` }} />
+              {[t1, t2, t3].map((v, i) => (
+                <span key={i} className="absolute top-1/2 w-6 h-6 -translate-y-1/2 -translate-x-1/2" style={{ left: `${Math.min(97, (v / t3) * 100)}%` }}>
+                  <Icon name={hud.score >= v ? 'star' : 'star_off'} className={`w-6 h-6 ${hud.score >= v ? 'animate-pop-in' : ''}`} />
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="hud-plaque flex items-center gap-1 pl-1.5 pr-3 h-[54px]" aria-label={t(lang, 'goal')}>
+            {goalIcon}
+            <span className="num text-xl" data-testid="hud-goal">{hud.goalLeft}</span>
+          </div>
+        </header>
+
+        {showHint && hintText && (
+          <div className="absolute inset-x-6 bottom-[34%] z-10 pointer-events-none flex justify-center">
+            <div className="panel animate-modal-pop px-5 py-3 text-[17px] font-extrabold text-white text-center max-w-xs">{hintText}</div>
+          </div>
+        )}
+        {coinNotice && (
+          <div className="absolute inset-x-0 bottom-28 z-20 pointer-events-none flex justify-center">
+            <div className="pill !bg-[#8A1033]">{coinNotice}</div>
+          </div>
+        )}
+
+        <footer ref={footerRef} className="absolute inset-x-0 bottom-0 z-20 grid grid-cols-5 gap-2 hud-bottom">
           {POWERUP_LIST.map((pu) => {
-            const pId = pu.id as Exclude<PowerUpId, 'switch'>;
-            const count = save.inventory[pId] ?? 0;
-            const isPrecisionActive = pId === 'precision' && hud.activePrecision;
-            const fullName = lang === 'tr' ? pu.nameTr : pu.name;
-            const shortLabel = fullName.split(' ')[0];
-
+            const id = pu.id as Exclude<PowerUpId, 'switch'>;
+            const count = save.inventory[id] ?? 0;
+            const name = lang === 'tr' ? pu.nameTr : pu.name;
             return (
               <button
-                key={pu.id}
+                key={id}
                 type="button"
                 tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  triggerPowerUp(pId, pu.costCoins);
-                }}
-                aria-label={`${fullName} [${pu.keyHint}] ${count > 0 ? `×${count}` : `${pu.costCoins}`}`}
-                title={`${fullName} — ${lang === 'tr' ? pu.roleTr : pu.role} [${pu.keyHint}]`}
-                className={`min-h-[50px] px-1 py-1 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-                  isPrecisionActive
-                    ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100'
-                    : 'bg-[#0B1124]/92 hover:bg-slate-800 border-slate-700/80 text-slate-200'
-                }`}
+                onClick={() => triggerPowerUp(id, pu.costCoins)}
+                aria-label={`${name} ${count > 0 ? `×${count}` : pu.costCoins}`}
+                className={`booster ${id === 'precision' && hud.activePrecision ? 'booster-on' : ''}`}
               >
-                <div className="flex items-center gap-1">
-                  <PowerUpIconSvg id={pu.id} className="w-4 h-4" />
-                  <span className="text-[10px] font-mono-num font-bold tabular-nums">
-                    {count > 0 ? (
-                      <span className="text-emerald-300">×{count}</span>
-                    ) : (
-                      <span className="text-amber-300 inline-flex items-center gap-0.5">
-                        <Coins className="w-2.5 h-2.5" aria-hidden="true" />
-                        {pu.costCoins}
-                      </span>
-                    )}
+                <PowerUpOrb id={id} className="w-12 h-12" />
+                {count > 0 ? (
+                  <span className="badge !bg-[#17B44B]">{count}</span>
+                ) : (
+                  <span className="booster-cost">
+                    <Icon name="coin" className="w-3.5 h-3.5" />
+                    {pu.costCoins}
                   </span>
-                </div>
-                <span className="text-[10px] text-slate-300 leading-none truncate max-w-full">
-                  {shortLabel}
-                </span>
+                )}
               </button>
             );
           })}
-        </div>
-      </footer>
-
-      {/* Hidden structural attribute mirror for automated E2E inspection */}
-      <span className="sr-only" data-board-width={BOARD_CONFIG.width}>
-        {hud.bubblesRemaining}
-      </span>
+        </footer>
+      </div>
     </div>
   );
 }

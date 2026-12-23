@@ -1,6 +1,6 @@
 import { BOARD_CONFIG } from '../config/constants';
 import type { BubbleGrid } from '../types/game';
-import { findBestSnapCell, getMaxColsForRow, hexToPixel } from './hexGrid';
+import { findBestSnapCell, hitCellAt } from './hexGrid';
 
 export interface TrajectoryPoint {
   x: number;
@@ -58,7 +58,7 @@ export function computeTrajectory(
   let vy = -Math.sin(clampedAngle);
 
   const stepSize = 5;
-  const maxSteps = 420;
+  const maxSteps = 760;
   const leftWall = BOARD_CONFIG.leftPadding + BOARD_CONFIG.radius;
   const rightWall = BOARD_CONFIG.width - BOARD_CONFIG.leftPadding - BOARD_CONFIG.radius;
   const ceilingY = BOARD_CONFIG.topMargin + BOARD_CONFIG.radius;
@@ -99,23 +99,7 @@ export function computeTrajectory(
       return { points, impactPoint: { x, y }, snapCell };
     }
 
-    // Bubble collision check
-    let hit = false;
-    for (let r = 0; r < BOARD_CONFIG.maxRows; r++) {
-      const maxCols = getMaxColsForRow(r);
-      for (let c = 0; c < maxCols; c++) {
-        if (!grid[r][c]) continue;
-        const pos = hexToPixel(r, c);
-        const dx = x - pos.x;
-        const dy = y - pos.y;
-        if (dx * dx + dy * dy <= hitDistSq) {
-          hit = true;
-          break;
-        }
-      }
-      if (hit) break;
-    }
-
+    const hit = hitCellAt(grid, x, y, hitDistSq);
     if (hit) {
       // Back up slightly to pre-penetration point for accurate snapping
       const impactX = (prevX + x) * 0.5;

@@ -387,6 +387,7 @@ export function recordRunCompletion(
     stats: {
       ...save.stats,
       totalPopped: save.stats.totalPopped + outcome.bubblesPopped,
+      totalCascades: save.stats.totalCascades + outcome.bubblesDropped,
       bestCombo: Math.max(save.stats.bestCombo, outcome.maxCombo),
       shotsFired: save.stats.shotsFired + outcome.shotsUsed,
       gamesPlayed: save.stats.gamesPlayed + 1,
