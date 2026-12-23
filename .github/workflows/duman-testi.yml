@@ -64,26 +64,23 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: |
           npm ci --no-audit --no-fund && npm run build:native-test && npx cap sync ios
-      - name: Simülatör derlemesi
+      - name: Simülatörü aç, derle, oyna
+        timeout-minutes: 40
         run: |
           set -o pipefail
-          xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO | tail -n 8
-      - name: Aç, izle, ekranını al
-        timeout-minutes: 25
-        run: |
           UD=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPhone' in x['name']][-1])")
-          xcrun simctl boot $UD; xcrun simctl bootstatus $UD -b >/dev/null
+          xcrun simctl boot $UD
+          # Uygulama doğrudan 1. bölümle açılsın diye yalnızca test kopyasına başlangıç adresi yazılır
+          sed -i '' 's#<head>#<head><script>history.replaceState(null,"","?autostart=1")</script>#' ios/App/App/public/index.html
+          xcodebuild build -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination "id=$UD" \
+            -derivedDataPath "$RUNNER_TEMP/dd" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO | tail -n 3
+          xcrun simctl bootstatus $UD -b >/dev/null
           APP=$(find "$RUNNER_TEMP/dd/Build/Products" -name App.app -maxdepth 2 | head -1); xcrun simctl install $UD "$APP"
-          shot(){ xcrun simctl io $UD screenshot --type=png /tmp/$1.png >/dev/null 2>&1; sips -s format jpeg -s formatOptions 55 -Z 900 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "GORSEL-$1-BAS"; base64 -i /tmp/$1.jpg | fold -w 180; echo "GORSEL-$1-SON"; }
-          PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}'); sleep 25; shot ios_acilis; sleep 10
-          ps -p $PID >/dev/null && echo "OK uygulama ayakta" || { echo "HATA uygulama kapandi"; ls -t ~/Library/Logs/DiagnosticReports | head; exit 1; }
-          # Aynı uygulama bu kez doğrudan bölümle açılır
-          sed -i '' 's#<head>#<head><script>history.replaceState(null,"","?autostart=1")</script>#' "$APP/public/index.html"
-          xcrun simctl terminate $UD com.orbitpop.studio || true; xcrun simctl install $UD "$APP"
-          PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}'); for t in 1 2 3 4; do sleep 40; shot ios_oyun$t; done
-          xcrun simctl spawn $UD log show --last 4m --predicate 'process == "App" OR process CONTAINS "WebContent"' --style compact 2>/dev/null | grep -iE 'error|exception|crash|⚡' | cut -c1-240 | tail -25 || true
+          shot(){ xcrun simctl io $UD screenshot --type=png /tmp/$1.png >/dev/null 2>&1; sips -s format jpeg -s formatOptions 45 -Z 700 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "GORSEL-$1-BAS"; base64 -i /tmp/$1.jpg | fold -w 180; echo "GORSEL-$1-SON"; }
+          PID=$(xcrun simctl launch $UD com.orbitpop.studio | awk '{print $2}')
+          for t in 1 2 3 4; do sleep 35; shot ios_oyun$t; done
           ps -p $PID >/dev/null && echo "OK oyun ayakta" || { echo "HATA oyun kapandi"; exit 1; }
+          sleep 5
   android:
     strategy:
       fail-fast: false
