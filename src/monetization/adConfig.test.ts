@@ -56,15 +56,15 @@ test('diğer modlar (dev/web): reklam kapalı', async () => {
   assert.equal(cfg.mode, 'off');
 });
 
-test('interstitial: ilk 3 zaferden önce gösterilmez', () => {
-  const s = { victoriesSinceLast: 2, lastShownMs: 0, adInFlight: false };
+test('geçiş reklamı: her 2 biten bölümde bir', () => {
+  const s = { runsSinceLast: 1, lastShownMs: 0, adInFlight: false };
   assert.equal(canShowInterstitial(s, 1_000_000), false);
-  assert.equal(canShowInterstitial({ ...s, victoriesSinceLast: 3 }, 1_000_000), true);
+  assert.equal(canShowInterstitial({ ...s, runsSinceLast: 2 }, 1_000_000), true);
 });
 
-test('interstitial: bekleme süresi dolmadan ve reklam sürerken gösterilmez', () => {
-  const base = { victoriesSinceLast: 5, lastShownMs: 1_000_000, adInFlight: false };
-  assert.equal(canShowInterstitial(base, 1_000_000 + 60_000), false);
-  assert.equal(canShowInterstitial(base, 1_000_000 + 120_000), true);
+test('geçiş reklamı: bekleme süresi dolmadan ve reklam sürerken gösterilmez', () => {
+  const base = { runsSinceLast: 5, lastShownMs: 1_000_000, adInFlight: false };
+  assert.equal(canShowInterstitial(base, 1_000_000 + 44_000), false);
+  assert.equal(canShowInterstitial(base, 1_000_000 + 45_000), true);
   assert.equal(canShowInterstitial({ ...base, adInFlight: true }, 1_000_000 + 500_000), false);
 });

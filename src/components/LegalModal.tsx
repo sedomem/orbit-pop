@@ -67,7 +67,8 @@ export function LegalModal({
                     Mobil sürümler Google AdMob reklamları gösterir. AdMob, reklam sunmak ve
                     ölçmek için cihaz tanımlayıcıları ve benzeri verileri işleyebilir. Bölgene
                     göre ilk açılışta Google'ın onay formu gösterilir; seçimini Ayarlar'dan
-                    istediğin an değiştirebilirsin. Reklam izlemek zorunlu değildir.
+                    istediğin an değiştirebilirsin. Bölümler
+                    arasında geçiş reklamı gösterilir; ödüllü videolar isteğe bağlıdır.
                   </p>
                   <h3 className="font-display font-bold text-white text-base">
                     3. Verilerini Silme
@@ -100,7 +101,8 @@ export function LegalModal({
                     Mobile builds show Google AdMob ads. AdMob may process device identifiers and
                     similar data to serve and measure ads. Depending on your region, Google's
                     consent form is shown on first launch; you can change your choice in Settings
-                    at any time. Watching ads is never required.
+                    at any time. Interstitial ads are shown between levels;
+                    rewarded videos are optional.
                   </p>
                   <h3 className="font-display font-bold text-white text-base">
                     3. Deleting Your Data

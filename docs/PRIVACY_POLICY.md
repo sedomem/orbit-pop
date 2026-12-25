@@ -20,7 +20,7 @@ Bölüm ilerlemeniz, yıldızlar, en yüksek puanlar, altınlar, kozmetikler, g�
 Uygulama Google AdMob ile ödüllü ve geçiş (interstitial) reklamları gösterir. Reklam sunmak, ölçmek ve dolandırıcılığı önlemek için Google; reklam kimliği, IP adresi, cihaz ve kullanım bilgileri gibi verileri işleyebilir. Bu işleme [Google'ın politikalarına](https://policies.google.com/technologies/ads) tabidir.
 - AB/EEA/Birleşik Krallık ve ilgili bölgelerde ilk açılışta Google'ın onay formu (UMP) gösterilir. Seçiminizi **Ayarlar → Reklam Gizlilik Seçenekleri**'nden değiştirebilirsiniz.
 - iOS'ta yalnızca kişiselleştirilmemiş reklamlar gösterilir; uygulamalar ve web siteleri arasında sizi izlemek için reklam kimliğine erişim izni (App Tracking Transparency) istemeyiz. Android'de, bölgenizdeki kurallara göre, kişiselleştirilmiş reklam tercihini onay ekranından ve Ayarlar'dan yönetebilirsiniz.
-- Reklam izlemek hiçbir zaman zorunlu değildir; tüm bölümler reklam izlemeden oynanabilir.
+- Bölümler arasında geçiş reklamı gösterilir. Ödüllü video izlemek isteğe bağlıdır; bölümleri açmak için gerekmez.
 
 ### 4. Toplamadığımız veriler
 Ad, e-posta, konum, rehber, fotoğraf, mikrofon veya kamera verilerinizi toplamayız. Kendi sunucularımıza veri göndermeyiz ve analitik/izleme SDK'sı kullanmayız (AdMob hariç).
@@ -48,7 +48,7 @@ Your level progress, stars, high scores, coins, cosmetics, daily-reward and achi
 The app shows rewarded and interstitial ads through Google AdMob. To serve and measure ads and prevent fraud, Google may process data such as the advertising ID, IP address, and device and usage information, under [Google's policies](https://policies.google.com/technologies/ads).
 - In the EEA, UK and other regions where required, Google's consent form (UMP) is shown on first launch. You can change your choice in **Settings → Ad Privacy Options**.
 - On iOS only non-personalized ads are shown; we do not ask for the App Tracking Transparency permission because the app does not track you across other companies' apps and websites. On Android, depending on your region, you can manage your personalized-ads choice in the consent screen and in Settings.
-- Watching ads is never required; every level can be played without watching ads.
+- Interstitial ads are shown between levels. Watching rewarded videos is optional and is never needed to unlock levels.
 
 ### 4. Data we do not collect
 We do not collect your name, email, location, contacts, photos, microphone or camera data. We do not send data to our own servers and use no analytics/tracking SDKs other than AdMob.

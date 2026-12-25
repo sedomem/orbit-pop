@@ -228,7 +228,8 @@ check('ios/ altında sertifika/anahtar/profil dosyası yok', bad.length === 0, b
   check('personalizedAdsSupported: iOS\'ta ATT\'ye bağlı', /platform\s*!==\s*'ios'\s*\|\|\s*IOS_ATT_ENABLED/.test(priv));
   const am = read(P('src/monetization/AdManager.ts')) ?? '';
   check('AdManager npa hesabı personalizedAdsSupported kullanıyor', /npa\s*=\s*!\(\s*personalized\s*&&\s*personalizedAdsSupported\(/.test(am));
-  check('AdManager: reklam isteklerinde npa geçiriliyor (>=3 yer)', (am.match(/npa:\s*this\.npa/g) ?? []).length >= 3);
+  check('AdManager: her reklam isteğinde npa geçiriliyor', (() => { const m = fs.readFileSync('src/monetization/AdManager.ts','utf8'); const n = (m.match(/AdMob\.prepare\w+\(/g) ?? []).length; return n >= 2 && (m.match(/npa: this\.npa/g) ?? []).length === n; })());
+  check('App: geçiş reklamı Sonraki, Tekrar ve harita geçişlerine bağlı', (fs.readFileSync('src/App.tsx','utf8').match(/void showInterstitialThen\(/g) ?? []).length === 3);
   const app = read(P('src/App.tsx')) ?? '';
   check('App: kişiselleştirme desteklenmeyen platformda otomatik "hayır"', /personalizedAdsSupported/.test(app) && /personalizedAdsConsent:\s*false/.test(app));
 }

@@ -7,7 +7,7 @@ import {
 import type { PluginListenerHandle } from '@capacitor/core';
 import { IOS_ATT_ENABLED, personalizedAdsSupported } from '../config/privacy';
 import { nativeBridge } from '../platform/nativeBridge';
-import { canShowInterstitial, INTERSTITIAL_MIN_INTERVAL_MS } from './adPolicy';
+import { canShowInterstitial } from './adPolicy';
 import { ALLOW_WEB_MOCK_REWARD, resolveAdConfig } from './adConfig';
 import type { AdConfig } from './adResolve';
 
@@ -20,6 +20,10 @@ export interface AdResult {
 
 const LOAD_TIMEOUT_MS = 12_000;
 const SHOW_TIMEOUT_MS = 120_000;
+/** Reklam hazır değilse geçişte en fazla bu kadar beklenir (çevrimdışı oyuncu takılmasın). */
+const TRANSITION_WAIT_MS = 4_000;
+/** Google yüklenen reklamı 1 saat geçerli sayar; biraz önce yenilenir. */
+const AD_MAX_AGE_MS = 55 * 60_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -53,8 +57,10 @@ class AdManager {
   private canRequestAds = false;
   private npa = true;
 
-  private victoriesSinceInterstitial = 0;
-  private lastInterstitialMs = 0;
+  private runsSinceInterstitial = 0;
+  private lastFullScreenMs = 0;
+  private loadedAtMs = 0;
+  private loading: Promise<void> | null = null;
 
   private adInFlight = false;
 
@@ -109,7 +115,9 @@ class AdManager {
       this.started = true;
       void this.preloadInterstitial();
     } catch {
+      // Çevrimdışı açılış ya da geçici hata: sonraki bölüm geçişinde yeniden denenir
       this.canRequestAds = false;
+      this.starting = null;
     }
   }
 
@@ -123,74 +131,83 @@ class AdManager {
     }
   }
 
-  public recordVictory(): void {
-    this.victoriesSinceInterstitial++;
-  }
-
-  public getCooldownRemainingMs(): number {
-    if (this.lastInterstitialMs === 0) return 0;
-    return Math.max(0, INTERSTITIAL_MIN_INTERVAL_MS - (Date.now() - this.lastInterstitialMs));
-  }
-
-  private async preloadInterstitial(): Promise<void> {
-    if (!this.started || !this.config.units) return;
-    try {
-      await AdMob.prepareInterstitial({
+  /** Geçiş reklamını yükler; yükleme sürüyorsa aynı isteği bekler, hazırsa yeniden istemez. */
+  private preloadInterstitial(): Promise<void> {
+    if (!this.started || !this.config.units) return Promise.resolve();
+    if (this.loadedAtMs && Date.now() - this.loadedAtMs < AD_MAX_AGE_MS) return Promise.resolve();
+    if (this.loading) return this.loading;
+    this.loadedAtMs = 0;
+    this.loading = withTimeout(
+      AdMob.prepareInterstitial({
         adId: this.config.units.interstitial,
         isTesting: this.config.mode === 'test',
         npa: this.npa,
+      }),
+      30_000,
+    )
+      .then(() => {
+        this.loadedAtMs = Date.now();
+      })
+      .catch(() => {
+        // Yüklenemedi; bir sonraki geçişte tekrar denenir
+      })
+      .finally(() => {
+        this.loading = null;
       });
-    } catch {
-      // Yüklenemedi; bir sonraki fırsatta tekrar denenir
-    }
+    return this.loading;
   }
 
   /**
-   * Seviyeler arası geçişte (kullanıcı "Sonraki"/"Tekrar" dediğinde) çağrılır; oyun
-   * sırasında ya da zafer/yenilgi animasyonu üstünde asla gösterilmez.
-   * Reklam kapanana veya hata verene kadar bekler.
+   * Bölüm bittikten sonra oyuncu "Sonraki / Tekrar" dediğinde ya da haritadan bölüm
+   * seçtiğinde çağrılır; her çağrı biten bir bölümü sayar. Atış sırasında asla gösterilmez.
+   * Reklam yoksa ya da yüklenemezse oyun beklemeden devam eder.
    */
-  public async maybeShowInterstitial(): Promise<boolean> {
-    if (!this.isEnabled() || !this.started || !this.config.units) return false;
+  public async showInterstitialAfterRun(): Promise<boolean> {
+    this.runsSinceInterstitial++;
+    if (!nativeBridge.isNative()) return false;
+    if (!this.started) {
+      void this.start();
+      return false;
+    }
+    if (!this.isEnabled()) return false;
     const eligible = canShowInterstitial(
       {
-        victoriesSinceLast: this.victoriesSinceInterstitial,
-        lastShownMs: this.lastInterstitialMs,
+        runsSinceLast: this.runsSinceInterstitial,
+        lastShownMs: this.lastFullScreenMs,
         adInFlight: this.adInFlight,
       },
       Date.now(),
     );
-    if (!eligible) return false;
+    if (!eligible) {
+      void this.preloadInterstitial();
+      return false;
+    }
 
     this.adInFlight = true;
     const handles: PluginListenerHandle[] = [];
     try {
+      await withTimeout(this.preloadInterstitial(), TRANSITION_WAIT_MS).catch(() => {});
+      if (!this.loadedAtMs) return false;
+      let close = () => {};
       const closed = new Promise<void>((resolve) => {
-        void AdMob.addListener(InterstitialAdPluginEvents.Dismissed, () => resolve()).then((h) =>
-          handles.push(h),
-        );
-        void AdMob.addListener(InterstitialAdPluginEvents.FailedToShow, () => resolve()).then(
-          (h) => handles.push(h),
-        );
+        close = resolve;
       });
-      await withTimeout(
-        AdMob.prepareInterstitial({
-          adId: this.config.units.interstitial,
-          isTesting: this.config.mode === 'test',
-          npa: this.npa,
-        }),
-        LOAD_TIMEOUT_MS,
+      handles.push(
+        await AdMob.addListener(InterstitialAdPluginEvents.Dismissed, () => close()),
+        await AdMob.addListener(InterstitialAdPluginEvents.FailedToShow, () => close()),
       );
-      this.victoriesSinceInterstitial = 0;
-      this.lastInterstitialMs = Date.now();
+      this.loadedAtMs = 0;
       await AdMob.showInterstitial();
+      this.runsSinceInterstitial = 0;
       await withTimeout(closed, SHOW_TIMEOUT_MS).catch(() => {});
+      this.lastFullScreenMs = Date.now();
       return true;
     } catch {
       return false;
     } finally {
       for (const h of handles) void h.remove().catch(() => {});
       this.adInFlight = false;
+      void this.preloadInterstitial();
     }
   }
 
@@ -245,6 +262,7 @@ class AdManager {
       await withTimeout(dismissed, SHOW_TIMEOUT_MS).catch(() => {});
       await Promise.race([shown, new Promise((r) => window.setTimeout(r, 400))]);
 
+      this.lastFullScreenMs = Date.now();
       return earned || rewardCount > 0
         ? { rewarded: true, status: 'rewarded' }
         : { rewarded: false, status: 'dismissed' };

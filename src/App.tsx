@@ -289,21 +289,18 @@ function OrbitPopApp() {
       document.body.dataset.state = 'gameover';
       setGameState('gameover');
 
-      if (outcome.victory) {
-        adManager.recordVictory();
-      }
     },
     [],
   );
 
-  // Seviyeler arası geçişte (kullanıcı bir düğmeye bastığında) kontrollü interstitial.
+  // Biten bölümden sonraki geçişte (Sonraki / Tekrar / haritadan seçim) geçiş reklamı.
   const interstitialBusyRef = useRef(false);
   const showInterstitialThen = useCallback(async (proceed: () => void) => {
     if (interstitialBusyRef.current) return;
     interstitialBusyRef.current = true;
     soundEngine.suspendForBackground();
     try {
-      await adManager.maybeShowInterstitial();
+      await adManager.showInterstitialAfterRun();
     } finally {
       soundEngine.resumeFromBackground();
       interstitialBusyRef.current = false;
@@ -402,14 +399,18 @@ function OrbitPopApp() {
           outcome={runOutcome}
           lang={save.settings.language}
           hasNextLevel={runOutcome.mode === 'campaign' && runOutcome.levelId < 100}
-          onNextLevel={() => startCampaignLevel(runOutcome.levelId + 1)}
-          onReplay={() => {
-            soundEngine.play('click');
-            setRunOutcome(null);
+          onNextLevel={() =>
+            void showInterstitialThen(() => startCampaignLevel(runOutcome.levelId + 1))
+          }
+          onReplay={() =>
+            void showInterstitialThen(() => {
+              soundEngine.play('click');
+              setRunOutcome(null);
               setRunNonce((n) => n + 1);
-            document.body.dataset.state = 'playing';
-            setGameState('playing');
-          }}
+              document.body.dataset.state = 'playing';
+              setGameState('playing');
+            })
+          }
           onOpenWorldMap={() => {
             soundEngine.play('click');
             setOverlay('worlds');
@@ -427,7 +428,10 @@ function OrbitPopApp() {
       {overlay === 'worlds' && (
         <WorldMapModal
           save={save}
-          onSelectLevel={startCampaignLevel}
+          onSelectLevel={(id) => {
+            if (gameState === 'gameover') void showInterstitialThen(() => startCampaignLevel(id));
+            else startCampaignLevel(id);
+          }}
           onClose={() => setOverlay('none')}
         />
       )}
