@@ -40,6 +40,14 @@ jobs:
           pub = [x for x in n if x.startswith(A + 'public/')]
           for u, c in (('.webp', 31), ('.m4a', 20), ('.woff2', 2)): ok(f'web {u} >= {c}', sum(x.endswith(u) for x in pub) >= c)
           js = ''.join(z.read(x).decode('utf8', 'ignore') for x in pub if x.endswith('.js'))
+          # AdMob'daki kayıtlarla birebir karşılaştırma (reklam kimlikleri gizli değildir, uygulamanın içinde görünür)
+          P = 'ca-app-pub-1063962879847877'
+          ok('iOS uygulama kimligi AdMob ile ayni', p['GADApplicationIdentifier'] == P + '~3026822158')
+          import re as _re
+          for ad, no in (('IOS_INTERSTITIAL','2277525882'),('IOS_REWARDED','3217880498'),('ANDROID_INTERSTITIAL','9591717155'),('ANDROID_REWARDED','2132029531')):
+              m = _re.search('VITE_ADMOB_' + ad + r'\W{1,6}' + P + '/' + no, js)
+              print('BILGI', ad, 'adiyla' if m else 'adsiz', 'var' if P + '/' + no in js else 'YOK'); ok(ad + ' AdMob ile ayni', P + '/' + no in js)
+          print('SIRA', [no for no in _re.findall(P + r'/(\d+)', js)] and [{'2277525882':'iOS-gecis','3217880498':'iOS-odullu','9591717155':'And-gecis','2132029531':'And-odullu'}.get(x, 'BILINMEYEN') for x in _re.findall(P + r'/(\d+)', js)])
           ok('test reklam kimligi yok', '3940256099942544' not in js); ok('gelistirici kancasi yok', '__orbit' not in js); ok('npa parametresi var', 'npa' in js); ok('surum metni 2.1.2', '2.1.2' in js); ok('test robotu yok', not any('ROBOT' in z.read(x).decode('utf8','ignore') for x in pub if x.endswith(('.js','.html'))))
           ok('service worker yok', not any(x.endswith('sw.js') for x in pub)); ok('gizli dosya yok', not any(re.search(r'\.(p8|p12|env|keystore)$|service-account', x) for x in n))
           print('toplam dosya', len(n), 'web', len(pub)); sys.exit(1 if bad else 0)
