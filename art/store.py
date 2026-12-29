@@ -2,9 +2,9 @@
 import numpy as np, cv2, os
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 W='/tmp/w/'; F=W+'orbit-display.ttf'
-T={'tr':{1:'Patlat, düşür,\nkombo yap!',2:'Dev bekçileri\nalt et!',3:'Yıldızları\nkurtar!',4:'100 yepyeni\nbölüm!',5:'Kara deliğin\nkenarında!',6:'Tarzını seç!',7:'Yörüngeye\nhoş geldin!',8:'Zincirleme\nşimşekler!'},
-   'en':{1:'Pop, drop\n& combo!',2:'Defeat giant\nguardians!',3:'Free the\nstars!',4:'100 brand-new\nlevels!',5:'Play at the edge\nof a black hole!',6:'Pick your\nstyle!',7:'Welcome\nto orbit!',8:'Chain\nlightning!'}}
-BG={1:3,2:1,3:1,4:2,5:5,6:0,7:0,8:4}; ORDER=[1,2,8,3,5,4,6,7]
+T={'tr':{1:'Balonları patlat,\nkombo yap!',2:'5 dev bekçiyi\nalt et!',3:'Yıldızları\nkurtar!',4:'100 bölüm,\n5 uzay dünyası!',5:'İnternetsiz\noyna!',6:'Tarzını seç!',7:'Yörüngeye\nhoş geldin!',8:'Zincirleme\nşimşekler!'},
+   'en':{1:'Pop bubbles,\nchain combos!',2:'Beat 5 giant\nguardians!',3:'Free the\nstars!',4:'100 levels,\n5 space worlds!',5:'Play\noffline!',6:'Pick your\nstyle!',7:'Welcome\nto orbit!',8:'Chain\nlightning!'}}
+BG={1:3,2:1,3:1,4:2,5:5,6:0,7:0,8:4}; ORDER=[1,4,2,5,8,3,6,7]
 def headline(size,txt,w,maxh):
     fs=int(w*.135); 
     while True:
